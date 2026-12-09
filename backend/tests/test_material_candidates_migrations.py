@@ -224,7 +224,7 @@ def candidate_values(owner_id="owner-a"):
         "revision": 1,
         "operation_id": "00000000-0000-4000-8000-000000000001",
         "owner_id": owner_id,
-        "artifact_id": "artifact-a",
+        "artifact_id": "cand_0123456789abcdef0123456789abcdef",
         "content_sha256": "a" * 64,
         "size_bytes": 12,
         "key_version": "key-v1",
@@ -283,6 +283,19 @@ async def assert_report_mutations_rejected(engine):
                 async with connection.begin_nested():
                     await connection.execute(statement)
         await connection.rollback()
+
+
+@pytest.mark.asyncio
+async def test_candidate_artifact_id_is_encrypted_store_id_without_source_row(candidate_db):
+    async with candidate_db.begin() as connection:
+        await connection.execute(tables.material_candidate_revisions.insert().values(**candidate_values()))
+
+
+@pytest.mark.asyncio
+async def test_candidate_artifact_id_requires_lowercase_cand_hex(candidate_db):
+    async with candidate_db.begin() as connection:
+        with pytest.raises(IntegrityError):
+            await connection.execute(tables.material_candidate_revisions.insert().values(**{**candidate_values(), "artifact_id": "artifact-a"}))
 
 
 @pytest.mark.asyncio

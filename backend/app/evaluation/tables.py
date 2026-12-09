@@ -1236,13 +1236,49 @@ material_candidate_revisions = Table(
         ["evaluation_material_components.batch_id", "evaluation_material_components.component_id"],
         ondelete="CASCADE",
     ),
-    ForeignKeyConstraint(
-        ["batch_id", "artifact_id"],
-        ["evaluation_material_artifacts.batch_id", "evaluation_material_artifacts.id"],
-        ondelete="RESTRICT",
-    ),
     CheckConstraint("candidate_kind IN ('input','reference')", name="ck_material_candidate_kind"),
     CheckConstraint("revision > 0", name="ck_material_candidate_revision_positive"),
+    CheckConstraint(
+        "length(artifact_id) = 37 AND "
+        "substr(artifact_id, 1, 5) = 'cand_' AND "
+        "lower(artifact_id) = artifact_id AND "
+        "length("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "substr(artifact_id, 6, 32)"
+        ", '0', '')"
+        ", '1', '')"
+        ", '2', '')"
+        ", '3', '')"
+        ", '4', '')"
+        ", '5', '')"
+        ", '6', '')"
+        ", '7', '')"
+        ", '8', '')"
+        ", '9', '')"
+        ", 'a', '')"
+        ", 'b', '')"
+        ", 'c', '')"
+        ", 'd', '')"
+        ", 'e', '')"
+        ", 'f', '')"
+        ") = 0",
+        name="ck_material_candidate_artifact_id",
+    ),
     CheckConstraint("length(operation_id) = 36", name="ck_material_candidate_operation_id"),
     CheckConstraint("length(owner_id) BETWEEN 1 AND 64", name="ck_material_candidate_owner"),
     CheckConstraint("length(content_sha256) = 64 AND content_sha256 = lower(content_sha256)", name="ck_material_candidate_content_hash"),
