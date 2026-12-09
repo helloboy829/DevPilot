@@ -6,13 +6,15 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 from _migration_snapshot import snapshot_rows
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
-from sqlalchemy import inspect, text
+from sqlalchemy import event, inspect, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.evaluation import schema, tables
@@ -90,6 +92,9 @@ async def test_candidate_migration_is_additive_constrained_and_reversible(tmp_pa
         assert CANDIDATE_TABLES <= names_at_head
         assert names_at_head - names_before == CANDIDATE_TABLES
         async with engine.connect() as connection:
+            batch_owner_indexes = await connection.run_sync(lambda conn: inspect(conn).get_indexes("evaluation_material_batches"))
+        assert any(index["name"] == "uq_evaluation_material_batch_id_owner" and index["unique"] for index in batch_owner_indexes)
+        async with engine.connect() as connection:
             assert await connection.run_sync(lambda conn: describe(conn, LEGACY_TABLES)) == legacy_before
             assert await connection.run_sync(lambda conn: snapshot_rows(conn, [tables.metadata.tables[name] for name in LEGACY_TABLES])) == rows_before
             differences = await connection.run_sync(
@@ -119,6 +124,9 @@ async def test_candidate_migration_is_additive_constrained_and_reversible(tmp_pa
             await connection.run_sync(verify_constraints)
         await asyncio.to_thread(migrate, engine.url, "eval_0031")
         assert await current_tables(engine) == names_before
+        async with engine.connect() as connection:
+            batch_owner_indexes = await connection.run_sync(lambda conn: inspect(conn).get_indexes("evaluation_material_batches"))
+        assert all(index["name"] != "uq_evaluation_material_batch_id_owner" for index in batch_owner_indexes)
         await schema.upgrade_evaluation_schema(engine)
         assert CANDIDATE_TABLES <= await current_tables(engine)
     finally:
@@ -150,7 +158,14 @@ async def test_candidate_migration_postgresql_parity_and_reversible_upgrade():
     engine = create_async_engine(DatabaseConfig(backend="postgres", postgres_url=url).app_sqlalchemy_url)
     try:
         await schema.upgrade_evaluation_schema(engine)
+        await seed_candidate_report(engine)
+        await assert_report_mutations_rejected(engine)
         async with engine.connect() as connection:
+            trigger_names = await connection.execute(text("SELECT tgname FROM pg_trigger WHERE tgrelid='material_quality_reports'::regclass AND NOT tgisinternal"))
+            assert {row[0] for row in trigger_names} == {
+                "tr_material_quality_reports_no_update",
+                "tr_material_quality_reports_no_delete",
+            }
             names = await connection.run_sync(lambda conn: set(inspect(conn).get_table_names()))
             assert CANDIDATE_TABLES <= names
             differences = await connection.run_sync(
@@ -165,8 +180,145 @@ async def test_candidate_migration_postgresql_parity_and_reversible_upgrade():
             assert differences == []
         await asyncio.to_thread(migrate, engine.url, "eval_0031")
         assert (await current_tables(engine)).isdisjoint(CANDIDATE_TABLES)
+        async with engine.connect() as connection:
+            assert (await connection.execute(text("SELECT to_regprocedure('reject_material_quality_report_mutation()')"))).scalar_one() is None
         await schema.upgrade_evaluation_schema(engine)
         assert CANDIDATE_TABLES <= await current_tables(engine)
+        async with engine.connect() as connection:
+            restored_triggers = await connection.execute(text("SELECT tgname FROM pg_trigger WHERE tgrelid='material_quality_reports'::regclass AND NOT tgisinternal"))
+            assert len(restored_triggers.all()) == 2
     finally:
         await engine.dispose()
         await asyncio.to_thread(drop_database)
+
+
+@pytest_asyncio.fixture
+async def candidate_db(tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'candidate-contract.db'}")
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def enable_foreign_keys(connection, _record):
+        connection.execute("PRAGMA foreign_keys=ON")
+
+    await schema.upgrade_evaluation_schema(engine)
+    async with engine.begin() as connection:
+        await connection.execute(tables.material_batches.insert().values(id="batch-a", owner_id="owner-a", name="batch", status="open", component_count=1, created_at="now", updated_at="now"))
+        await connection.execute(tables.material_components.insert().values(batch_id="batch-a", component_id="component-a", name="component", kind="llm", purpose="evaluation", status="parsed"))
+        await connection.execute(
+            tables.material_artifacts.insert().values(
+                id="artifact-a", batch_id="batch-a", file_name="safe-name.txt", authorization_basis="user_provided", purpose="evaluation", sensitivity="internal", retention_until="2099-01-01T00:00:00Z", created_at="now"
+            )
+        )
+    try:
+        yield engine
+    finally:
+        await engine.dispose()
+
+
+def candidate_values(owner_id="owner-a"):
+    return {
+        "id": "candidate-a",
+        "batch_id": "batch-a",
+        "component_id": "component-a",
+        "candidate_kind": "input",
+        "revision": 1,
+        "operation_id": "00000000-0000-4000-8000-000000000001",
+        "owner_id": owner_id,
+        "artifact_id": "artifact-a",
+        "content_sha256": "a" * 64,
+        "size_bytes": 12,
+        "key_version": "key-v1",
+        "source_manifest_version": 1,
+        "source_manifest_sha256": "c" * 64,
+        "authorization_basis": "user_provided",
+        "purpose": "evaluation",
+        "sensitivity": "internal",
+        "retention_until": "2099-01-01T00:00:00Z",
+        "actor_id": owner_id,
+        "created_at": "now",
+        "linked_input_candidate_id": None,
+        "linked_input_kind": None,
+        "linked_input_revision": None,
+        "linked_input_sha256": None,
+    }
+
+
+def report_values():
+    return {
+        "id": "report-a",
+        "candidate_revision_id": "candidate-a",
+        "candidate_revision": 1,
+        "candidate_sha256": "a" * 64,
+        "candidate_kind": "input",
+        "linked_input_sha256": None,
+        "rules_version": "rules-v1",
+        "report_sha256": "b" * 64,
+        "status": "pass",
+        "issue_codes": [],
+        "actor_id": "owner-a",
+        "created_at": "now",
+    }
+
+
+async def seed_candidate_report(engine):
+    async with engine.begin() as connection:
+        await connection.execute(tables.material_batches.insert().values(id="batch-a", owner_id="owner-a", name="batch", status="open", component_count=1, created_at="now", updated_at="now"))
+        await connection.execute(tables.material_components.insert().values(batch_id="batch-a", component_id="component-a", name="component", kind="llm", purpose="evaluation", status="parsed"))
+        await connection.execute(
+            tables.material_artifacts.insert().values(
+                id="artifact-a", batch_id="batch-a", file_name="safe-name.txt", authorization_basis="user_provided", purpose="evaluation", sensitivity="internal", retention_until="2099-01-01T00:00:00Z", created_at="now"
+            )
+        )
+        await connection.execute(tables.material_candidate_revisions.insert().values(**candidate_values()))
+        await connection.execute(tables.material_quality_reports.insert().values(**report_values()))
+
+
+async def assert_report_mutations_rejected(engine):
+    async with engine.connect() as connection:
+        for statement in (
+            tables.material_quality_reports.update().where(tables.material_quality_reports.c.id == "report-a").values(status="warning"),
+            tables.material_quality_reports.delete().where(tables.material_quality_reports.c.id == "report-a"),
+        ):
+            with pytest.raises(IntegrityError):
+                async with connection.begin_nested():
+                    await connection.execute(statement)
+        await connection.rollback()
+
+
+@pytest.mark.asyncio
+async def test_candidate_owner_must_match_material_batch_owner(candidate_db):
+    async with candidate_db.begin() as connection:
+        with pytest.raises(IntegrityError):
+            await connection.execute(tables.material_candidate_revisions.insert().values(**candidate_values(owner_id="owner-b")))
+
+
+@pytest.mark.asyncio
+async def test_candidate_metadata_has_no_plaintext_capable_manifest_column(candidate_db):
+    async with candidate_db.connect() as connection:
+        columns = await connection.run_sync(lambda conn: {column["name"] for column in inspect(conn).get_columns("material_candidate_revisions")})
+    assert "source_manifest" not in columns
+    assert {"source_manifest_version", "source_manifest_sha256"} <= columns
+
+
+@pytest.mark.asyncio
+async def test_quality_reports_reject_update_and_delete_and_downgrade_drops_guards(candidate_db):
+    async with candidate_db.begin() as connection:
+        await connection.execute(tables.material_candidate_revisions.insert().values(**candidate_values()))
+        await connection.execute(tables.material_quality_reports.insert().values(**report_values()))
+    await assert_report_mutations_rejected(candidate_db)
+
+    async with candidate_db.connect() as connection:
+        trigger_names = await connection.execute(text("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'tr_material_quality_reports_%'"))
+        assert {row[0] for row in trigger_names} == {
+            "tr_material_quality_reports_no_update",
+            "tr_material_quality_reports_no_delete",
+        }
+
+    await asyncio.to_thread(migrate, candidate_db.url, "eval_0031")
+    async with candidate_db.connect() as connection:
+        remaining = await connection.execute(text("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'tr_material_quality_reports_%'"))
+        assert remaining.all() == []
+    await schema.upgrade_evaluation_schema(candidate_db)
+    async with candidate_db.connect() as connection:
+        restored = await connection.execute(text("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'tr_material_quality_reports_%'"))
+        assert len(restored.all()) == 2

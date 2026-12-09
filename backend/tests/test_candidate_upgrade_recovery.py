@@ -152,6 +152,7 @@ def unchanged(before, after, revision):
     old_names = before["tables"].keys()
     before_definitions = [row for row in before["definitions"] if not (project_column_added and row[1] == "evaluation_projects")]
     cancellation_constraints_added = revision in {"eval_0031", "eval_0032"}
+    candidate_owner_index_added = revision == "eval_0032"
     after_definitions = [
         row
         for row in after["definitions"]
@@ -159,6 +160,7 @@ def unchanged(before, after, revision):
         and not (project_column_added and row[1] == "evaluation_projects")
         and not (dispatch_index_added and row[1] == "ix_evaluation_dispatch_run_project_started_id")
         and not (cancellation_constraints_added and row[2] in {"evaluation_performance_runs", "evaluation_performance_run_audit"})
+        and not (candidate_owner_index_added and row[1] == "uq_evaluation_material_batch_id_owner")
     ]
     assert after_definitions == before_definitions
     if project_column_added:
@@ -171,6 +173,8 @@ def unchanged(before, after, revision):
         run_definition = next(row[3] for row in after["definitions"] if row[1] == "evaluation_performance_runs")
         audit_definition = next(row[3] for row in after["definitions"] if row[1] == "evaluation_performance_run_audit")
         assert "cancel_requested" in run_definition and "run_cancel_requested" in audit_definition
+    if candidate_owner_index_added:
+        assert any(row[1] == "uq_evaluation_material_batch_id_owner" and row[0] == "index" for row in after["definitions"])
 
 
 @dataclass

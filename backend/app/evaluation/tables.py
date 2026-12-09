@@ -837,6 +837,7 @@ material_batches = Table(
     CheckConstraint("component_count BETWEEN 1 AND 10000", name="ck_evaluation_material_batch_component_count"),
     CheckConstraint("length(owner_id) BETWEEN 1 AND 64", name="ck_evaluation_material_batch_owner"),
     Index("ix_evaluation_material_batch_owner_created", "owner_id", "created_at", "id"),
+    Index("uq_evaluation_material_batch_id_owner", "id", "owner_id", unique=True),
 )
 material_components = Table(
     "evaluation_material_components",
@@ -1176,7 +1177,8 @@ performance_evidence_access_grants = Table(
     CheckConstraint("revoked_at_ms IS NULL OR revoked_at_ms >= created_at_ms", name="ck_evaluation_performance_evidence_grant_revoked"),
 )
 
-# DAT-03A candidate bodies are encrypted artifacts; these rows contain safe metadata only.
+# DAT-03A bodies and versioned locator manifests live only in authenticated encrypted artifacts.
+# Candidate rows contain hashes, key/artifact references, and other safe metadata only.
 material_candidate_revisions = Table(
     "material_candidate_revisions",
     metadata,
@@ -1192,7 +1194,6 @@ material_candidate_revisions = Table(
     Column("size_bytes", BigInteger, nullable=False),
     Column("key_version", String(64), nullable=False),
     Column("source_manifest_version", Integer, nullable=False),
-    Column("source_manifest", JSON, nullable=False),
     Column("source_manifest_sha256", String(64), nullable=False),
     Column("authorization_basis", String(32), nullable=False),
     Column("purpose", String(500), nullable=False),
@@ -1223,6 +1224,12 @@ material_candidate_revisions = Table(
         ],
         ondelete="RESTRICT",
         name="fk_material_candidate_linked_input_revision",
+    ),
+    ForeignKeyConstraint(
+        ["batch_id", "owner_id"],
+        ["evaluation_material_batches.id", "evaluation_material_batches.owner_id"],
+        ondelete="CASCADE",
+        name="fk_material_candidate_batch_owner",
     ),
     ForeignKeyConstraint(
         ["batch_id", "component_id"],

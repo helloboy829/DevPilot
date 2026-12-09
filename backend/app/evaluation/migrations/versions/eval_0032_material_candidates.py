@@ -10,6 +10,12 @@ depends_on = None
 
 
 def upgrade():
+    op.create_index(
+        "uq_evaluation_material_batch_id_owner",
+        "evaluation_material_batches",
+        ["id", "owner_id"],
+        unique=True,
+    )
     op.create_table(
         "material_candidate_revisions",
         sa.Column("id", sa.String(32), primary_key=True),
@@ -24,7 +30,6 @@ def upgrade():
         sa.Column("size_bytes", sa.BigInteger, nullable=False),
         sa.Column("key_version", sa.String(64), nullable=False),
         sa.Column("source_manifest_version", sa.Integer, nullable=False),
-        sa.Column("source_manifest", sa.JSON, nullable=False),
         sa.Column("source_manifest_sha256", sa.String(64), nullable=False),
         sa.Column("authorization_basis", sa.String(32), nullable=False),
         sa.Column("purpose", sa.String(500), nullable=False),
@@ -44,6 +49,12 @@ def upgrade():
         sa.UniqueConstraint("batch_id", "component_id", "candidate_kind", "id", "revision", "content_sha256", "linked_input_sha256", name="uq_material_candidate_report_binding"),
         sa.UniqueConstraint("batch_id", "component_id", "candidate_kind", "id", "revision", "content_sha256", name="uq_material_candidate_input_fk"),
         sa.UniqueConstraint("id", "revision", "content_sha256", "candidate_kind", "linked_input_sha256", name="uq_material_candidate_report_fk"),
+        sa.ForeignKeyConstraint(
+            ["batch_id", "owner_id"],
+            ["evaluation_material_batches.id", "evaluation_material_batches.owner_id"],
+            ondelete="CASCADE",
+            name="fk_material_candidate_batch_owner",
+        ),
         sa.ForeignKeyConstraint(
             ["batch_id", "component_id"],
             ["evaluation_material_components.batch_id", "evaluation_material_components.component_id"],
@@ -121,6 +132,13 @@ def upgrade():
         sa.CheckConstraint("status IN ('pass','warning','blocked')", name="ck_material_quality_status"),
     )
     op.create_index("ix_material_quality_candidate_created", "material_quality_reports", ["candidate_revision_id", "created_at"])
+    if op.get_bind().dialect.name == "sqlite":
+        op.execute("CREATE TRIGGER tr_material_quality_reports_no_update BEFORE UPDATE ON material_quality_reports BEGIN SELECT RAISE(ABORT, 'material quality reports are immutable'); END")
+        op.execute("CREATE TRIGGER tr_material_quality_reports_no_delete BEFORE DELETE ON material_quality_reports BEGIN SELECT RAISE(ABORT, 'material quality reports are immutable'); END")
+    elif op.get_bind().dialect.name == "postgresql":
+        op.execute("CREATE FUNCTION reject_material_quality_report_mutation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'material quality reports are immutable'; END; $$")
+        op.execute("CREATE TRIGGER tr_material_quality_reports_no_update BEFORE UPDATE ON material_quality_reports FOR EACH ROW EXECUTE FUNCTION reject_material_quality_report_mutation()")
+        op.execute("CREATE TRIGGER tr_material_quality_reports_no_delete BEFORE DELETE ON material_quality_reports FOR EACH ROW EXECUTE FUNCTION reject_material_quality_report_mutation()")
     op.create_table(
         "material_candidate_content_receipts",
         sa.Column("operation_id", sa.String(36), primary_key=True),
@@ -147,9 +165,17 @@ def upgrade():
 
 
 def downgrade():
+    if op.get_bind().dialect.name == "sqlite":
+        op.execute("DROP TRIGGER IF EXISTS tr_material_quality_reports_no_update")
+        op.execute("DROP TRIGGER IF EXISTS tr_material_quality_reports_no_delete")
+    elif op.get_bind().dialect.name == "postgresql":
+        op.execute("DROP TRIGGER IF EXISTS tr_material_quality_reports_no_update ON material_quality_reports")
+        op.execute("DROP TRIGGER IF EXISTS tr_material_quality_reports_no_delete ON material_quality_reports")
+        op.execute("DROP FUNCTION IF EXISTS reject_material_quality_report_mutation()")
     op.drop_index("ix_material_candidate_receipt_candidate_created", table_name="material_candidate_content_receipts")
     op.drop_table("material_candidate_content_receipts")
     op.drop_index("ix_material_quality_candidate_created", table_name="material_quality_reports")
     op.drop_table("material_quality_reports")
     op.drop_index("ix_material_candidate_component_kind_revision", table_name="material_candidate_revisions")
     op.drop_table("material_candidate_revisions")
+    op.drop_index("uq_evaluation_material_batch_id_owner", table_name="evaluation_material_batches")
