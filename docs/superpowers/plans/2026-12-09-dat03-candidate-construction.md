@@ -163,18 +163,18 @@ class CandidateRevisionCreate(BaseModel):
     reference_rows: list[CandidateReferenceRow] | None = None
 ```
 
-`CandidateIssue` contains a stable issue `code`, optional `sample_id`, and optional `source_ref`; it never contains text. `CandidateQualityReport` contains `status` (`pass|warning|blocked`), `rules_version`, `candidate_hash` and a stable ordered list of issues. `candidate_hash(kind, rows, source_manifest_hash, rules_version) -> str` hashes canonical JSON. `assess_candidate(input_rows, reference_rows, *, source_manifest_hash, rules_version) -> CandidateQualityReport` performs no I/O. `CandidateRevisionCreate` validation enforces exactly one row collection matching `candidate_kind`; reference candidates bind an existing input revision ID/hash and never infer expected text from inputs.
+`CandidateIssue` contains a stable issue `code`, optional `sample_id`, and optional `source_ref`; it never contains text. `CandidateQualityReport` is per one immutable candidate revision and contains `status` (`pass|warning|blocked`), `rules_version`, `candidate_hash`, `report_hash` and stable ordered issues. `candidate_hash(kind, rows, source_manifest_hash, *, linked_input_revision_id=None, linked_input_hash=None) -> str` hashes canonical JSON with kind and (for references) the input revision binding. `assess_candidate(kind, rows, *, source_manifest_hash, linked_input_sample_ids=None, rules_version=CANDIDATE_QUALITY_RULES_VERSION) -> CandidateQualityReport` is a pure function: input checks row/ID/question uniqueness; reference checks unique IDs and membership in the supplied input sample-ID set. Structural invalidity raises one fixed non-content-bearing ValueError; data-quality findings return `blocked`/`warning` issue codes, never source prose. Input and reference reports are computed separately; the function never combines/saves them. `CandidateRevisionCreate` validation enforces exactly one row collection matching `candidate_kind`; reference candidates bind an existing input revision ID/hash and never infer expected text from inputs.
 
-- [ ] **Step 1: 写红测**：拒绝空/超长 input、非法/重复 sample ID、重复规范化 input、reference 指向不存在 input ID、重复 reference ID、缺失 source_ref；接受没有 reference 的 input 集；相同 canonical input/source/rules 产生相同 SHA-256；仅技术问题代码进入报告且任何 issue 不含原始输入/expected。
+- [ ] **Step 1: 写红测**：使用项目已有边界（每批 1–500 行、ID `[A-Za-z0-9_-]{1,80}`、input/expected 最长 10,000 字符、source_ref 最长 500 字符、slice_tag 最长 80 字符）验证 DTO。input/reference 空集合、空/超长正文、非法/重复 ID 和缺失来源 locator 抛不回显正文的稳定错误；重复规范化 input、reference ID 不在已绑定 input ID 集中、reference 重复 ID 返回 `blocked` code。输入候选无 reference 仍可质量评估。固定 rows/order/source/rules/link 时 hash 相同；更换 candidate kind、source manifest hash、linked input revision/hash 或 rules version 时相应 hash/report hash 改变；issue 只含 code/ID/source locator，不含 input/expected 文本。分别调用 input 与 reference quality report，确保不存在合并/隐式联结行为。
 - [ ] **Step 2: 运行红测**
 
-Run: `cd backend; uv run pytest tests/test_material_candidates.py -q`
+Run: `cd backend; uv run --no-sync pytest tests/test_material_candidates.py -q`
 Expected: FAIL，DTO 和函数尚不存在。
 
-- [ ] **Step 3: 实现 strict DTO 与纯函数**：复用 `datasets.py` 的既有长度/ID边界及 normalized-question 规则；reference 仅做独立结构校验，不自动从 input 产生；issue 顺序稳定、输出 hash 字段稳定排序，质量通过不写审核状态。
+- [ ] **Step 3: 实现 strict DTO 与纯函数**：复用 `datasets.py` 的 `MAX_SAMPLES=500`、QASample 长度/ID 边界及 `normalized_question`；输入与 reference revision 独立校验与哈希，reference 检查只接收绑定 input revision 的 sample ID 集，不能读取/推定 expected；issue 顺序稳定、canonical hash 字段排序稳定，报告绑定 candidate hash + rules version，质量 pass 不写/不推断审核状态。
 - [ ] **Step 4: 运行域测试和格式门禁**
 
-Run: `cd backend; uv run pytest tests/test_material_candidates.py tests/test_material_parser.py -q; uv run ruff check app/evaluation/material_candidates.py tests/test_material_candidates.py; uv run ruff format --check app/evaluation/material_candidates.py tests/test_material_candidates.py`
+Run: `cd backend; uv run --no-sync pytest tests/test_material_candidates.py tests/test_material_parser.py -q; uv run --no-sync ruff check app/evaluation/material_candidates.py tests/test_material_candidates.py; uv run --no-sync ruff format --check app/evaluation/material_candidates.py tests/test_material_candidates.py`
 Expected: 候选测试与现有 parser 回归通过；不得扩宽 parser 的允许格式或返回上限。
 
 - [ ] **Step 5: 提交**
