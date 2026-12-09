@@ -203,11 +203,18 @@ def assess_candidate(
     )
 
 
+class CandidateIssueSummary(StrictDTO):
+    """Safe issue metadata; source references remain only in encrypted content."""
+
+    code: str = Field(pattern=r"^[a-z][a-z0-9_]{0,79}$")
+    sample_id: str | None = Field(default=None, pattern=_SAMPLE_ID_PATTERN)
+
+
 class CandidateQualitySummary(StrictDTO):
     status: Literal["pass", "warning", "blocked"]
     rules_version: str = Field(min_length=1, max_length=64)
     report_sha256: str = Field(pattern=_SHA256_PATTERN)
-    issues: list[CandidateIssue]
+    issues: list[CandidateIssueSummary]
 
 
 class CandidateRevisionMetadata(StrictDTO):

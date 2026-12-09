@@ -18,7 +18,7 @@ from app.evaluation.material_candidate_store import CandidateArtifactBinding, Ma
 from app.evaluation.material_candidates import (
     CANDIDATE_QUALITY_RULES_VERSION,
     CandidateContentReceipt,
-    CandidateIssue,
+    CandidateIssueSummary,
     CandidateOperationReceipt,
     CandidateQualitySummary,
     CandidateRevisionCreate,
@@ -57,7 +57,7 @@ def _quality_summary(row) -> CandidateQualitySummary:
     raw_issues = row["issue_codes"]
     if isinstance(raw_issues, str):
         raw_issues = json.loads(raw_issues)
-    issues = [CandidateIssue.model_validate(issue) for issue in raw_issues]
+    issues = [CandidateIssueSummary.model_validate(issue) for issue in raw_issues]
     return CandidateQualitySummary(
         status=row["status"],
         rules_version=row["rules_version"],
@@ -315,7 +315,7 @@ class MaterialCandidateRepository:
 
         revision_id = uuid4().hex
         created_at = _iso(_now())
-        issue_codes = [issue.model_dump(mode="json", exclude_none=True) for issue in quality.issues]
+        issue_codes = [CandidateIssueSummary(code=issue.code, sample_id=issue.sample_id).model_dump(mode="json", exclude_none=True) for issue in quality.issues]
         revision_values = {
             "id": revision_id,
             "batch_id": batch_id,
@@ -415,7 +415,7 @@ class MaterialCandidateRepository:
                 status=report["status"],
                 rules_version=report["rules_version"],
                 report_sha256=report["report_sha256"],
-                issues=[CandidateIssue.model_validate(issue) for issue in report["issue_codes"]],
+                issues=[CandidateIssueSummary.model_validate(issue) for issue in report["issue_codes"]],
             ),
         )
 

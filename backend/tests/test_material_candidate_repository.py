@@ -12,7 +12,7 @@ from sqlalchemy import event, insert, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.evaluation import tables as t
-from app.evaluation.material_candidate_store import MaterialCandidateArtifactStore
+from app.evaluation.material_candidate_store import CandidateArtifactBinding, MaterialCandidateArtifactStore
 from app.evaluation.material_candidates import CandidateRevisionCreate, assess_candidate
 from app.evaluation.repository import Conflict, NotFound
 from app.evaluation.schema import upgrade_evaluation_schema
@@ -198,6 +198,53 @@ async def test_create_persists_encrypted_candidate_and_repository_computed_quali
     assert b"Question one" in plaintext
     assert b"Question one" not in json.dumps(metadata.model_dump(mode="json")).encode()
     assert store_binding.revision == 1
+
+
+@pytest.mark.asyncio
+async def test_quality_issue_source_ref_is_not_persisted_or_returned(candidate_env):
+    repository, sessions, store = candidate_env
+    sentinel = "BODY_SENTINEL_NEVER_PLAINTEXT_IN_REPORTS"
+    payload = _input_request(input_text="duplicate body").model_dump(mode="python")
+    payload["input_rows"] = [
+        {"sample_id": "sample-1", "input": "duplicate body", "source_ref": "source:1"},
+        {"sample_id": "sample-2", "input": "duplicate body", "source_ref": sentinel},
+    ]
+    request = CandidateRevisionCreate.model_validate(payload)
+
+    metadata = await repository.create_revision("owner-a", "batch-a", "component-a", request, actor_id="actor-a")
+
+    async with sessions() as session:
+        report = (await session.execute(select(t.material_quality_reports).where(t.material_quality_reports.c.candidate_revision_id == metadata.revision_id))).mappings().one()
+        candidate = (await session.execute(select(t.material_candidate_revisions).where(t.material_candidate_revisions.c.id == metadata.revision_id))).mappings().one()
+    issue_codes = json.loads(report["issue_codes"]) if isinstance(report["issue_codes"], str) else report["issue_codes"]
+    metadata_json = json.dumps(metadata.model_dump(mode="json"))
+    encrypted_candidate = store.read(
+        candidate["artifact_id"],
+        metadata.content_sha256,
+        metadata.size_bytes,
+        CandidateArtifactBinding(
+            owner_id="owner-a",
+            batch_id="batch-a",
+            component_id="component-a",
+            candidate_kind="input",
+            revision=metadata.revision,
+        ),
+    )
+    assert sentinel.encode() in encrypted_candidate
+    assert sentinel not in json.dumps(issue_codes)
+    assert sentinel not in metadata_json
+    assert issue_codes == [{"code": "duplicate_normalized_input", "sample_id": "sample-2"}]
+    assert metadata.quality.issues[0].model_dump(mode="json", exclude_none=True) == {
+        "code": "duplicate_normalized_input",
+        "sample_id": "sample-2",
+    }
+    full_quality = assess_candidate(
+        "input",
+        request.input_rows,
+        source_manifest_hash=metadata.source_manifest_sha256,
+    )
+    assert full_quality.issues[0].source_ref == sentinel
+    assert metadata.quality.report_sha256 == full_quality.report_hash
 
 
 @pytest.mark.asyncio
