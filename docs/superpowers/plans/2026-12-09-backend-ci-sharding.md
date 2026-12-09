@@ -53,5 +53,5 @@
 - [x] Run the plugin unit tests: red confirmed missing/stale node-ID behavior; green is 6 passed.
 - [x] Run the full non-live collection as baseline and through all four shard selections; exact stable-file union and non-overlap verified for 13,998 items.
 - [x] Run the two `make test-devpilot` unittest commands directly because GNU make is unavailable in PowerShell (77 tests / 2 platform skips and 58 tests passed), full backend Ruff check/format, workflow validation, and `git diff --check`.
-- [ ] Commit the CI fix separately from the ledger-browser feature, push the existing PR branch, and inspect GitHub Actions for the exact pushed SHA.
+- [x] Commit the CI fix separately from the ledger-browser feature (`dc89055cbf47f580fc2d180fbde2994da0b36671`), push the existing PR branch, and inspect GitHub Actions: run `48285624572` attempt 2 succeeded on this exact SHA (16/16 checks).
 - [ ] Do not merge while any exact-SHA required check is pending, cancelled or failed; report deployment and acceptance as untouched.
