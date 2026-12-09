@@ -243,14 +243,14 @@ def candidate_values(owner_id="owner-a"):
     }
 
 
-def report_values():
+def report_values(candidate_content_sha256="a" * 64, candidate_kind="input", linked_input_sha256=None):
     return {
         "id": "report-a",
         "candidate_revision_id": "candidate-a",
         "candidate_revision": 1,
-        "candidate_sha256": "a" * 64,
-        "candidate_kind": "input",
-        "linked_input_sha256": None,
+        "candidate_content_sha256": candidate_content_sha256,
+        "candidate_kind": candidate_kind,
+        "linked_input_sha256": linked_input_sha256,
         "rules_version": "rules-v1",
         "report_sha256": "b" * 64,
         "status": "pass",
@@ -283,6 +283,22 @@ async def assert_report_mutations_rejected(engine):
                 async with connection.begin_nested():
                     await connection.execute(statement)
         await connection.rollback()
+
+
+@pytest.mark.asyncio
+async def test_quality_report_binds_encrypted_payload_hash_not_logical_candidate_hash(candidate_db):
+    payload_hash = candidate_values()["content_sha256"]
+    logical_candidate_hash = "d" * 64
+    assert payload_hash != logical_candidate_hash
+    async with candidate_db.begin() as connection:
+        await connection.execute(tables.material_candidate_revisions.insert().values(**candidate_values()))
+        valid_report = report_values(candidate_content_sha256=payload_hash)
+        await connection.execute(tables.material_quality_reports.insert().values(**valid_report))
+        mismatched_report = report_values(candidate_content_sha256=logical_candidate_hash)
+        mismatched_report.update(id="report-b", rules_version="rules-v2")
+        with pytest.raises(IntegrityError):
+            async with connection.begin_nested():
+                await connection.execute(tables.material_quality_reports.insert().values(**mismatched_report))
 
 
 @pytest.mark.asyncio
