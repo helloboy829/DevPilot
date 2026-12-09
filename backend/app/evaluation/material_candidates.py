@@ -139,8 +139,15 @@ def assess_candidate(
     *,
     source_manifest_hash: str,
     linked_input_sample_ids: set[str] | None = None,
+    linked_input_revision_id: str | None = None,
+    linked_input_hash: str | None = None,
     rules_version: str = CANDIDATE_QUALITY_RULES_VERSION,
 ) -> CandidateQualityReport:
+    """Assess one revision; reference checks membership and requires linked ID and hash.
+
+    Both reference linkage values are included in the candidate digest, which also
+    binds the resulting report digest to that immutable input revision.
+    """
     if kind not in ("input", "reference") or not isinstance(rows, list) or not 1 <= len(rows) <= MAX_SAMPLES:
         raise ValueError(_INVALID_STRUCTURE)
     if not isinstance(rules_version, str) or not rules_version.strip() or len(rules_version) > 100:
@@ -148,7 +155,10 @@ def assess_candidate(
     expected_type = CandidateInputRow if kind == "input" else CandidateReferenceRow
     if any(not isinstance(row, expected_type) for row in rows):
         raise ValueError(_INVALID_STRUCTURE)
-    if kind == "reference" and linked_input_sample_ids is None:
+    if kind == "reference":
+        if linked_input_sample_ids is None or not isinstance(linked_input_revision_id, str) or not linked_input_revision_id.strip() or not isinstance(linked_input_hash, str) or not linked_input_hash.strip():
+            raise ValueError(_INVALID_STRUCTURE)
+    elif linked_input_revision_id is not None or linked_input_hash is not None:
         raise ValueError(_INVALID_STRUCTURE)
 
     issues: list[CandidateIssue] = []
@@ -167,7 +177,13 @@ def assess_candidate(
         elif row.sample_id not in linked_input_sample_ids:
             issues.append(CandidateIssue(code="reference_sample_not_in_input", sample_id=row.sample_id, source_ref=row.source_ref))
 
-    candidate_digest = candidate_hash(kind, rows, source_manifest_hash)
+    candidate_digest = candidate_hash(
+        kind,
+        rows,
+        source_manifest_hash,
+        linked_input_revision_id=linked_input_revision_id,
+        linked_input_hash=linked_input_hash,
+    )
     status: Literal["pass", "warning", "blocked"] = "blocked" if issues else "pass"
     issue_payload = [issue.model_dump(mode="json", exclude_none=True) for issue in issues]
     report_digest = _digest(

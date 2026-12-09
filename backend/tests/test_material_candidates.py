@@ -113,11 +113,46 @@ def test_reference_report_blocks_unbound_and_duplicate_ids_without_combining_inp
         CandidateReferenceRow(sample_id="unknown", expected=SECRET, source_ref="source-r"),
         CandidateReferenceRow(sample_id="unknown", expected="another answer", source_ref="source-r2"),
     ]
-    report = assess_candidate("reference", rows, source_manifest_hash="c" * 64, linked_input_sample_ids={"q1"})
+    report = assess_candidate(
+        "reference",
+        rows,
+        source_manifest_hash="c" * 64,
+        linked_input_sample_ids={"q1"},
+        linked_input_revision_id="input-rev-1",
+        linked_input_hash="d" * 64,
+    )
     assert report.status == "blocked"
     assert [issue.code for issue in report.issues] == ["reference_sample_not_in_input", "duplicate_reference_id", "reference_sample_not_in_input"]
     assert all(issue.sample_id == "unknown" for issue in report.issues)
     assert SECRET not in str(report.model_dump())
+
+
+def test_reference_assessment_hashes_bind_input_revision_id_and_hash():
+    rows = [CandidateReferenceRow(sample_id="q1", expected="answer", source_ref="source-r")]
+    shared = {
+        "kind": "reference",
+        "rows": rows,
+        "source_manifest_hash": "c" * 64,
+        "linked_input_sample_ids": {"q1"},
+        "linked_input_revision_id": "input-rev-1",
+        "linked_input_hash": "d" * 64,
+    }
+    baseline = assess_candidate(**shared)
+    changed_revision = assess_candidate(**{**shared, "linked_input_revision_id": "input-rev-2"})
+    changed_hash = assess_candidate(**{**shared, "linked_input_hash": "e" * 64})
+
+    for changed in (changed_revision, changed_hash):
+        assert changed.candidate_hash != baseline.candidate_hash
+        assert changed.report_hash != baseline.report_hash
+
+    for missing in (
+        {"linked_input_revision_id": None, "linked_input_hash": None},
+        {"linked_input_revision_id": "input-rev-1", "linked_input_hash": None},
+        {"linked_input_revision_id": None, "linked_input_hash": "d" * 64},
+        {"linked_input_revision_id": " ", "linked_input_hash": "d" * 64},
+    ):
+        with pytest.raises(ValueError, match="^Invalid candidate structure$"):
+            assess_candidate(**{**shared, **missing})
 
 
 def test_input_quality_can_pass_without_any_reference_rows():
