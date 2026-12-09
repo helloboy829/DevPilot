@@ -155,6 +155,19 @@ def test_reference_assessment_hashes_bind_input_revision_id_and_hash():
             assess_candidate(**{**shared, **missing})
 
 
+def test_input_assessment_rejects_reference_linkage():
+    rows = [CandidateInputRow(sample_id="q1", input="question", source_ref="source-q")]
+
+    with pytest.raises(ValueError, match="^Invalid candidate structure$"):
+        assess_candidate(
+            "input",
+            rows,
+            source_manifest_hash="c" * 64,
+            linked_input_revision_id="input-rev-1",
+            linked_input_hash="d" * 64,
+        )
+
+
 def test_input_quality_can_pass_without_any_reference_rows():
     report = assess_candidate(
         "input",

@@ -26,3 +26,9 @@ The full backend suite was intentionally not run. No push, deployment, live mode
 - Updated `assess_candidate` contract and implementation to pass both required reference linkage values into `candidate_hash`; sample-ID membership validation remains independent.
 - RED: before the fix, the new assessment regression failed because `assess_candidate` did not accept the linkage keyword arguments.
 - GREEN/focused regression: `uv run --no-sync pytest tests/test_material_candidates.py tests/test_material_parser.py -q` — 31 passed. Ruff check, Ruff format check, and `git diff --check` passed.
+
+## Round 2 review fix
+
+- Added a regression asserting input assessment rejects supplied `linked_input_revision_id` and `linked_input_hash` with the fixed `Invalid candidate structure` error. No production code change was needed.
+- RED: a temporary mutation disabling both input-linkage guards made the new test fail with `DID NOT RAISE`; source was restored byte-for-byte before GREEN verification.
+- GREEN/focused candidate/parser: `uv run --no-sync pytest tests/test_material_candidates.py tests/test_material_parser.py -q` — 32 passed. Ruff check, Ruff format check, and `git diff --check` passed.
