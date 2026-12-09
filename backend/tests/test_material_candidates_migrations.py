@@ -1,0 +1,172 @@
+"""Additive, reversible schema contract for DAT-03A candidate persistence."""
+
+import asyncio
+import os
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from _migration_snapshot import snapshot_rows
+from alembic import command
+from alembic.autogenerate import compare_metadata
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from sqlalchemy import inspect, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from app.evaluation import schema, tables
+
+CANDIDATE_TABLES = {
+    "material_candidate_revisions",
+    "material_quality_reports",
+    "material_candidate_content_receipts",
+}
+LEGACY_TABLES = {
+    "evaluation_datasets",
+    "evaluation_samples",
+    "evaluation_references",
+    "evaluation_material_batches",
+    "evaluation_material_components",
+    "evaluation_material_artifacts",
+    "evaluation_material_artifact_components",
+    "evaluation_material_preview_receipts",
+}
+
+
+def migrate(url, target):
+    config = Config()
+    config.set_main_option("script_location", str(Path(schema.__file__).parent / "migrations"))
+    config.attributes.update(engine_url=url, postgres_schema="")
+    (command.downgrade if target == "eval_0031" else command.upgrade)(config, target)
+
+
+def describe(connection, names):
+    inspector = inspect(connection)
+    return {
+        name: {
+            "columns": [(column["name"], str(column["type"]), column["nullable"]) for column in inspector.get_columns(name)],
+            "constraints": sorted(
+                [
+                    (item["name"], tuple(item.get("constrained_columns", ())), tuple(item.get("column_names", ())))
+                    for item in [*inspector.get_check_constraints(name), *inspector.get_unique_constraints(name), *inspector.get_foreign_keys(name)]
+                ],
+                key=repr,
+            ),
+        }
+        for name in names
+    }
+
+
+async def current_tables(engine):
+    async with engine.connect() as connection:
+        return await connection.run_sync(lambda conn: set(inspect(conn).get_table_names()))
+
+
+@pytest.mark.asyncio
+async def test_candidate_migration_is_additive_constrained_and_reversible(tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'candidate-migration.db'}")
+    try:
+        await schema.upgrade_evaluation_schema(engine)
+        await asyncio.to_thread(migrate, engine.url, "eval_0031")
+        async with engine.begin() as connection:
+            await connection.execute(text("INSERT INTO evaluation_material_batches (id, owner_id, name, status, component_count, created_at, updated_at) VALUES ('batch-a', 'owner-a', 'batch', 'open', 1, 'now', 'now')"))
+            await connection.execute(text("INSERT INTO evaluation_material_components (batch_id, component_id, name, kind, purpose, status) VALUES ('batch-a', 'component-a', 'component', 'llm', 'evaluation', 'parsed')"))
+            await connection.execute(
+                text(
+                    "INSERT INTO evaluation_material_artifacts "
+                    "(id, batch_id, file_name, authorization_basis, purpose, sensitivity, retention_until, created_at) "
+                    "VALUES ('artifact-a', 'batch-a', 'safe-name.txt', 'user_provided', 'evaluation', 'internal', '2099-01-01T00:00:00Z', 'now')"
+                )
+            )
+            await connection.execute(text("INSERT INTO evaluation_material_artifact_components (batch_id, artifact_id, component_id) VALUES ('batch-a', 'artifact-a', 'component-a')"))
+        names_before = await current_tables(engine)
+        async with engine.connect() as connection:
+            legacy_before = await connection.run_sync(lambda conn: describe(conn, LEGACY_TABLES))
+            rows_before = await connection.run_sync(lambda conn: snapshot_rows(conn, [tables.metadata.tables[name] for name in LEGACY_TABLES]))
+
+        await schema.upgrade_evaluation_schema(engine)
+        names_at_head = await current_tables(engine)
+        assert CANDIDATE_TABLES <= names_at_head
+        assert names_at_head - names_before == CANDIDATE_TABLES
+        async with engine.connect() as connection:
+            assert await connection.run_sync(lambda conn: describe(conn, LEGACY_TABLES)) == legacy_before
+            assert await connection.run_sync(lambda conn: snapshot_rows(conn, [tables.metadata.tables[name] for name in LEGACY_TABLES])) == rows_before
+            differences = await connection.run_sync(
+                lambda conn: compare_metadata(
+                    MigrationContext.configure(
+                        conn,
+                        opts={"include_object": lambda obj, name, kind, reflected, compared: not (kind == "table" and name == "devpilot_alembic_version")},
+                    ),
+                    tables.metadata,
+                )
+            )
+            assert differences == []
+
+            def verify_constraints(conn):
+                inspector = inspect(conn)
+                for table in CANDIDATE_TABLES:
+                    assert inspector.get_check_constraints(table)
+                    assert inspector.get_foreign_keys(table)
+                candidate_unique = {constraint["name"] for constraint in inspector.get_unique_constraints("material_candidate_revisions")}
+                assert "uq_material_candidate_revision_scope" in candidate_unique
+                assert "uq_material_candidate_revisions_operation_id" in candidate_unique
+                report_unique = {constraint["name"] for constraint in inspector.get_unique_constraints("material_quality_reports")}
+                assert "uq_material_quality_candidate_rules" in report_unique
+                receipt_pk = inspector.get_pk_constraint("material_candidate_content_receipts")
+                assert receipt_pk["constrained_columns"] == ["operation_id"]
+
+            await connection.run_sync(verify_constraints)
+        await asyncio.to_thread(migrate, engine.url, "eval_0031")
+        assert await current_tables(engine) == names_before
+        await schema.upgrade_evaluation_schema(engine)
+        assert CANDIDATE_TABLES <= await current_tables(engine)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.skipif(not os.getenv("TEST_POSTGRES_URI"), reason="Dedicated PostgreSQL test server not configured")
+@pytest.mark.asyncio
+async def test_candidate_migration_postgresql_parity_and_reversible_upgrade():
+    import psycopg
+    from psycopg import sql as pg_sql
+
+    from deerflow.config.database_config import DatabaseConfig
+
+    source = make_url(os.environ["TEST_POSTGRES_URI"]).set(drivername="postgresql", database="postgres")
+    admin_url = source.render_as_string(hide_password=False)
+    database = "devpilot_candidate_test_" + uuid4().hex
+
+    def create_database():
+        with psycopg.connect(admin_url, autocommit=True) as connection:
+            connection.execute(pg_sql.SQL("CREATE DATABASE {}").format(pg_sql.Identifier(database)))
+
+    def drop_database():
+        with psycopg.connect(admin_url, autocommit=True) as connection:
+            connection.execute(pg_sql.SQL("DROP DATABASE {}").format(pg_sql.Identifier(database)))
+
+    await asyncio.to_thread(create_database)
+    url = source.set(database=database).render_as_string(hide_password=False)
+    engine = create_async_engine(DatabaseConfig(backend="postgres", postgres_url=url).app_sqlalchemy_url)
+    try:
+        await schema.upgrade_evaluation_schema(engine)
+        async with engine.connect() as connection:
+            names = await connection.run_sync(lambda conn: set(inspect(conn).get_table_names()))
+            assert CANDIDATE_TABLES <= names
+            differences = await connection.run_sync(
+                lambda conn: compare_metadata(
+                    MigrationContext.configure(
+                        conn,
+                        opts={"include_object": lambda obj, name, kind, reflected, compared: not (kind == "table" and name == "devpilot_alembic_version")},
+                    ),
+                    tables.metadata,
+                )
+            )
+            assert differences == []
+        await asyncio.to_thread(migrate, engine.url, "eval_0031")
+        assert (await current_tables(engine)).isdisjoint(CANDIDATE_TABLES)
+        await schema.upgrade_evaluation_schema(engine)
+        assert CANDIDATE_TABLES <= await current_tables(engine)
+    finally:
+        await engine.dispose()
+        await asyncio.to_thread(drop_database)

@@ -57,6 +57,7 @@ REVISIONS = (
     "eval_0029",
     "eval_0030",
     "eval_0031",
+    "eval_0032",
 )
 ADDITIONS = (
     {"evaluation_review_tasks", "evaluation_review_task_assignments", "evaluation_review_task_decisions", "evaluation_review_task_resolutions", "evaluation_review_task_audit"},
@@ -81,6 +82,7 @@ ADDITIONS = (
     set(),
     set(),
     set(),
+    {"material_candidate_revisions", "material_quality_reports", "material_candidate_content_receipts"},
 )
 PASSWORD = "SYNTHETIC_RECOVERY_PASSWORD_ONLY"
 
@@ -149,7 +151,7 @@ def unchanged(before, after, revision):
         assert after["tables"][name] == expected, "Historical table changed: " + name
     old_names = before["tables"].keys()
     before_definitions = [row for row in before["definitions"] if not (project_column_added and row[1] == "evaluation_projects")]
-    cancellation_constraints_added = revision == "eval_0031"
+    cancellation_constraints_added = revision in {"eval_0031", "eval_0032"}
     after_definitions = [
         row
         for row in after["definitions"]
