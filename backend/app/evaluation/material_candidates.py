@@ -201,3 +201,71 @@ def assess_candidate(
         report_hash=report_digest,
         issues=issues,
     )
+
+
+class CandidateQualitySummary(StrictDTO):
+    status: Literal["pass", "warning", "blocked"]
+    rules_version: str = Field(min_length=1, max_length=64)
+    report_sha256: str = Field(pattern=_SHA256_PATTERN)
+    issues: list[CandidateIssue]
+
+
+class CandidateRevisionMetadata(StrictDTO):
+    revision_id: str = Field(min_length=1, max_length=32)
+    batch_id: str = Field(min_length=1, max_length=32)
+    component_id: str = Field(min_length=1, max_length=80)
+    candidate_kind: Literal["input", "reference"]
+    revision: int = Field(ge=1)
+    operation_id: UUID
+    content_sha256: str = Field(pattern=_SHA256_PATTERN)
+    size_bytes: int = Field(ge=0, le=100 * 1024 * 1024)
+    key_version: str = Field(min_length=1, max_length=64)
+    source_manifest_version: int = Field(ge=1)
+    source_manifest_sha256: str = Field(pattern=_SHA256_PATTERN)
+    authorization_basis: Literal["user_provided", "public_domain", "license", "contract", "explicit_consent"]
+    purpose: str = Field(min_length=1, max_length=500)
+    sensitivity: Literal["public", "internal", "confidential", "restricted"]
+    retention_until: datetime
+    actor_id: str = Field(min_length=1, max_length=64)
+    created_at: datetime
+    linked_input_revision_id: str | None = Field(default=None, min_length=1, max_length=32)
+    linked_input_hash: str | None = Field(default=None, pattern=_SHA256_PATTERN)
+    quality: CandidateQualitySummary
+
+
+class CandidateRevisionSummary(StrictDTO):
+    revision_id: str = Field(min_length=1, max_length=32)
+    batch_id: str = Field(min_length=1, max_length=32)
+    component_id: str = Field(min_length=1, max_length=80)
+    candidate_kind: Literal["input", "reference"]
+    revision: int = Field(ge=1)
+    operation_id: UUID
+    content_sha256: str = Field(pattern=_SHA256_PATTERN)
+    source_manifest_version: int = Field(ge=1)
+    source_manifest_sha256: str = Field(pattern=_SHA256_PATTERN)
+    authorization_basis: Literal["user_provided", "public_domain", "license", "contract", "explicit_consent"]
+    purpose: str = Field(min_length=1, max_length=500)
+    sensitivity: Literal["public", "internal", "confidential", "restricted"]
+    retention_until: datetime
+    actor_id: str = Field(min_length=1, max_length=64)
+    created_at: datetime
+    linked_input_revision_id: str | None = Field(default=None, min_length=1, max_length=32)
+    linked_input_hash: str | None = Field(default=None, pattern=_SHA256_PATTERN)
+    quality: CandidateQualitySummary
+
+
+class CandidateContentReceipt(StrictDTO):
+    operation_id: UUID
+    revision_id: str = Field(min_length=1, max_length=32)
+    content_sha256: str = Field(pattern=_SHA256_PATTERN)
+    actor_id: str = Field(min_length=1, max_length=64)
+    created_at: datetime
+
+
+class CandidateOperationReceipt(StrictDTO):
+    operation_id: UUID
+    operation_kind: Literal["candidate_create", "content_open"]
+    candidate_revision_id: str = Field(min_length=1, max_length=32)
+    content_sha256: str = Field(pattern=_SHA256_PATTERN)
+    actor_id: str = Field(min_length=1, max_length=64)
+    created_at: datetime
