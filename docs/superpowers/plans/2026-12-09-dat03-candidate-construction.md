@@ -62,29 +62,32 @@
 - Modify: `backend/app/evaluation/tables.py`
 - Create: `backend/app/evaluation/migrations/versions/eval_0032_material_candidates.py`
 - Create: `backend/tests/test_material_candidates_migrations.py`
-- Modify: `backend/app/evaluation/migrations/versions/_migration_snapshot.py`（仅按现有 migration snapshot 规则追加）
+- Update current-head assertions in these tests only: `backend/tests/test_approval_requests_migrations.py`, `test_candidate_upgrade_recovery.py`, `test_dispatch_journal.py`, `test_evaluation_datasets.py`, `test_evaluation_plans.py`, `test_evaluation_registry.py`, `test_external_qa_quarantine_migrations.py`, `test_formal_approval_migrations.py`, `test_material_intake_migrations.py`, `test_performance_run_ledger_migrations.py`, `test_qa_assessments_migrations.py`, `test_qa_evidence.py`, `test_qa_execution.py`, `test_qa_independent_archives_migrations.py`, `test_qa_report_archives.py`, `test_qa_retests.py`, `test_request_version_repository.py`, and `test_review_tasks_migrations.py`. Preserve explicit downgrade targets.
 
 **Interfaces:**
 - 新增 `material_candidate_revisions`：批次/组件/`candidate_kind`/单调 revision、唯一 operation UUID、密文 artifact ID、明文内容 SHA-256、字节数、key version、来源清单 hash、授权依据、用途、敏感级别、保留期限、actor/time；唯一键 `(batch_id, component_id, candidate_kind, revision)`。
 - 新增 `material_quality_reports`：candidate revision、规则版本、报告 hash、`pass|warning|blocked`、不含内容的 issue code 列表、actor/time；唯一键绑定 revision 与 rules version。新增 `material_candidate_content_receipts`，仅保存已消费的一次性正文 operation UUID 和候选/owner/hash/actor/time，不存正文。
-- `candidate_kind` 仅允许 `input` 或 `reference`；外键必须约束候选所属批次/manifest component，不能跨批次挂接。
+- `candidate_kind` 仅允许 `input` 或 `reference`；复合 FK 同时约束 batch owner、manifest component 和 artifact，不能跨 owner/batch 挂接。
+- DB 只保存 source-manifest version/hash；完整 locator manifest 必须与 rows 一起存在 AES-GCM ciphertext 中，不得建可存正文的普通 JSON 字段。
+- quality report 绑定必须 append-only；SQLite/PostgreSQL migration 都拒绝 UPDATE/DELETE，downgrade 移除对应 trigger/function。
+- 新增后，把现有测试中表示当前 head 的 `eval_0031` 断言更新为 `eval_0032`，但保留所有显式 downgrade target 与历史 migration revision。
 - 此迁移不改 `evaluation_datasets`、`evaluation_samples`、`evaluation_references` 或旧 hash 字段。
 
-- [ ] **Step 1: 先写迁移红测**：断言 head 迁移后新增三表、检查约束/唯一性/FK 存在，旧 DAT-03 表及行 schema 不变；升级到 head 再降级到 `eval_0031` 应删除且只删除三张新表，之后重新升级成功。
+- [ ] **Step 1: 先写迁移红测**：断言 head 迁移后新增三表、检查约束/唯一性/FK 存在、batch-owner mismatch 拒绝、candidate metadata 不含 `source_manifest` JSON、quality report UPDATE/DELETE 均拒绝，旧 DAT-03 表及行 schema 不变；升级到 head 再降级到 `eval_0031` 应删除且只删除三张新表/guard/owner index，之后重新升级成功。
 - [ ] **Step 2: 运行红测**
 
-Run: `cd backend; uv run pytest tests/test_material_candidates_migrations.py -q`
+Run: `cd backend; uv run --no-sync pytest tests/test_material_candidates_migrations.py -q`
 Expected: FAIL，因为新增表和 migration 尚不存在。
 
-- [ ] **Step 3: 实现 Core table 与 `eval_0032`**：依赖 `eval_0031`，用显式 check/unique/FK/index，字符串 hash 约束与项目迁移惯例一致；不要在 migration 中写 Python 侧默认明文正文。
+- [ ] **Step 3: 实现 Core table 与 `eval_0032`**：依赖 `eval_0031`，用复合 owner FK、显式 check/unique/index；用 SQLite triggers 与 PostgreSQL trigger/function 对 quality report 增加 UPDATE/DELETE guards，并在 downgrade 对称删除；普通数据库列只保留 source-manifest version/hash，不写 locator manifest/body。
 - [ ] **Step 4: 复跑迁移回归**
 
-Run: `cd backend; uv run pytest tests/test_material_candidates_migrations.py -q`
+Run: `cd backend; uv run --no-sync pytest tests/test_material_candidates_migrations.py -q`
 Expected: SQLite 可逆升级及 `tables.metadata` parity 通过；PostgreSQL parity 在 `TEST_POSTGRES_URI` 未设置时明确 skip，不得报为已运行。
 
 - [ ] **Step 5: 定向格式门禁并提交**
 
-Run: `cd backend; uv run ruff check app/evaluation/tables.py app/evaluation/migrations/versions/eval_0032_material_candidates.py tests/test_material_candidates_migrations.py; uv run ruff format --check app/evaluation/tables.py app/evaluation/migrations/versions/eval_0032_material_candidates.py tests/test_material_candidates_migrations.py`
+Run: `cd backend; uv run --no-sync ruff check app/evaluation/tables.py app/evaluation/migrations/versions/eval_0032_material_candidates.py tests/test_material_candidates_migrations.py tests/test_candidate_upgrade_recovery.py; uv run --no-sync ruff format --check app/evaluation/tables.py app/evaluation/migrations/versions/eval_0032_material_candidates.py tests/test_material_candidates_migrations.py tests/test_candidate_upgrade_recovery.py`
 
 Commit: `feat(dat03): add candidate revision schema`
 
@@ -99,7 +102,7 @@ Commit: `feat(dat03): add candidate revision schema`
 
 **Interfaces:**
 
-Store contract: `CandidateArtifactBinding` is a frozen record containing `owner_id`, `batch_id`, `component_id`, `candidate_kind` (`input|reference`) and `revision`. `MaterialCandidateArtifactStore.write(artifact_id, payload, binding)` returns `artifact_id`, `sha256`, `size_bytes` and `key_version`; `read(artifact_id, expected_sha256, expected_size_bytes, binding)` returns authenticated plaintext bytes or raises a non-content-bearing store error.
+Store contract: `CandidateArtifactBinding` is a frozen record containing `owner_id`, `batch_id`, `component_id`, `candidate_kind` (`input|reference`) and `revision`. `MaterialCandidateArtifactStore.write(artifact_id, payload, binding)` returns `artifact_id`, `sha256`, `size_bytes` and `key_version`; `read(artifact_id, expected_sha256, expected_size_bytes, binding)` returns authenticated plaintext bytes or raises a non-content-bearing store error. Payload is one bounded canonical JSON document containing candidate rows and the versioned source-locator manifest; the DB stores only manifest version/digest, never that JSON document.
 
 - [ ] **Step 1: 写失败安全测试**：AES-GCM round trip；磁盘 ciphertext 不包含输入 UTF-8 bytes；错误 AAD/binding、篡改 tag、错误 size/hash、无效 ID、路径 symlink、缺 key 均失败关闭；同 ID 同内容幂等、同 ID 异内容冲突；写入异常不留下可读半文件。
 - [ ] **Step 2: 运行红测**
