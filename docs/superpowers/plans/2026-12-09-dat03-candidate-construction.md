@@ -1,0 +1,300 @@
+# DAT-03A 候选构建 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 在项目外安全持久化可追溯的逐组件输入/reference 候选及确定性质量报告，交付 owner-scoped 的候选构建与浏览能力。
+
+**Architecture:** 候选表和加密 artifact store 与 `evaluation_datasets`/`evaluation_samples`/`evaluation_references` 隔离；owner-scoped App API 使用追加修订、确定性质量报告和 operation receipt。此计划只实现 DAT-03A，DAT-03B 的目标映射、审核、归档和冻结必须等 DAT-02 reference 版本/hash 合同具备后另立获批计划；不实现 Agent/provider 调用。
+
+**Tech Stack:** Python 3.12、FastAPI、Pydantic、SQLAlchemy Core、Alembic、PostgreSQL/SQLite migration parity、AES-GCM (`cryptography`)、pytest/pytest-asyncio、Next.js/React/TypeScript、现有 `scripts/pnpm.py` 前端命令。
+
+**Spec:** [`docs/superpowers/specs/2026-12-09-dat03-candidate-review-archive-design.md`](../specs/2026-12-09-dat03-candidate-review-archive-design.md)
+
+## Global Constraints
+
+- 候选与正式 dataset/reference 分离；候选正文在正式归档前必须加密存储。
+- 输入候选与 reference 候选使用不同类型、不同校验规则和独立修订；reference 可缺省，不能从输入自动推定。
+- 第一版实现确定性转换、人工整理及候选持久化；不调用真实模型/provider，不以内部 Agent 绕过用户接口。
+- 质量报告 `pass` 只表示规则通过，不是人工批准、正式数据质量批准或评测验收。
+- 组件清单总数是处理分母；失败、待审或排除项不得静默丢弃。
+- 一个材料批次最终只能归档到一个项目；目标项目/组件必须显式选择，不能按名称猜测或后台自动创建项目。
+- 旧 Dataset、Plan、Run API/schema 和已记录 hash 保持向后兼容；不重写旧记录或冻结数据。
+- 归档/冻结未知写结果只通过同一个稳定 operation ID 的 GET-only 回执对账，不重放 POST。
+- Provider、模型目标、部署、生产数据写入均不在本计划授权范围内。
+
+---
+
+## 实施前硬门槛
+
+当前 `docs/DevPilot_实现进度与下一步.md` 的 DAT-02 条目指出：当前 `dataset_hash()` 将 `expected` 纳入整体 hash，reference 没有独立批准状态/修订/hash，冻结快照与计划也没有输入/reference 双快照合同。本计划不实现 DAT-03B，也不得通过直接写 `evaluation_references` 绕开该边界。DAT-03A 完成后，只有 DAT-02 reference 版本/hash 合同已落地或另获用户批准的独立合同后，才启动 DAT-03B 设计与计划。
+
+开始 DAT-03B 前：
+
+1. 重新读取 `docs/DevPilot_实现进度与下一步.md`、`docs/DevPilot_数据集与指标规范.md` 和当前 `datasets.py`、`repository.py`、`plan_repository.py`；核验 DAT-02 已有可复用实现及其精确 API/hash 契约。
+2. 由于当前 DAT-02 合同尚未提供输入/reference 独立修订与冻结接口，本计划范围固定在 DAT-03A；不写归档/冻结代码。后续 DAT-03B 必须先单独写设计/实施计划并获批。
+3. 不把本计划当作 DAT-02 设计批准，也不为打通 DAT-03 而降低 reference 审批/授权要求。
+
+## 文件与边界地图
+
+| 文件 | 责任 |
+| --- | --- |
+| `backend/app/evaluation/tables.py` | 新增候选版本、质量报告和一次性内容读取回执的 SQLAlchemy Core 表定义；候选正文只存加密 artifact 元数据。 |
+| `backend/app/evaluation/migrations/versions/eval_0032_material_candidates.py` | DAT-03A 候选/质量/一次性回执 schema 的追加迁移；升级/降级不得改写既有数据。 |
+| `backend/app/evaluation/material_candidate_store.py` | AES-GCM 加密、AAD 绑定、完整性校验、原子发布、生成 ID 路径及 bounded read。 |
+| `backend/app/evaluation/material_candidates.py` | 严格 DTO、候选 hash、来源绑定、确定性质量规则与报告 DTO。 |
+| `backend/app/evaluation/material_candidate_repository.py` | 批次/组件 owner-scoped 查询、追加候选修订、质量报告、operation receipt 和并发 revision 检查。 |
+| `backend/app/gateway/routers/evaluation_candidates.py` | 候选构建、metadata 查询、显式正文打开、质量检查及原 operation receipt 路由。 |
+| `docs/DevPilot_部署与运维设计.md` | 记录新候选 artifact root/key 环境变量名称与密钥保管要求，不写实际密钥。 |
+| `backend/app/gateway/deps.py`, `backend/app/gateway/app.py` | 配置候选加密 store 和注册新路由；缺少 key/root 时保持失败关闭，不静默停用保护。 |
+| `backend/tests/test_material_candidate_store.py`, `test_material_candidate_store_config.py`, `test_material_candidates.py`, `test_material_candidate_repository.py`, `test_material_candidate_router.py` | 加密、规则、持久化、owner/operation/API 安全回归。 |
+| `frontend/src/core/evaluation/material-batches.ts` | 候选、质量报告、显式正文打开及 operation receipt DTO/API。 |
+| `frontend/src/app/workspace/material-batches/page.tsx` | 逐组件候选构建/查看/质量检查交互；关闭/切换时清空候选明文。 |
+| `frontend/tests/unit/core/evaluation/material-batches.test.ts`, `frontend/tests/e2e/material-batches.spec.ts` | API DTO 与浏览器交互/拒绝路径回归。 |
+| `docs/DevPilot_实现进度与下一步.md`, `docs/DevPilot_Delivery_Status.md` | DAT-03A 状态、依赖、实际验证范围与 DAT-03B 未完成边界。 |
+
+---
+
+## DAT-03A：候选版本、加密存储与质量报告
+
+### Task 1: 候选 schema 与可逆迁移
+
+**Files:**
+- Modify: `backend/app/evaluation/tables.py`
+- Create: `backend/app/evaluation/migrations/versions/eval_0032_material_candidates.py`
+- Create: `backend/tests/test_material_candidates_migrations.py`
+- Modify: `backend/app/evaluation/migrations/versions/_migration_snapshot.py`（仅按现有 migration snapshot 规则追加）
+
+**Interfaces:**
+- 新增 `material_candidate_revisions`：批次/组件/`candidate_kind`/单调 revision、唯一 operation UUID、密文 artifact ID、明文内容 SHA-256、字节数、key version、来源清单 hash、授权依据、用途、敏感级别、保留期限、actor/time；唯一键 `(batch_id, component_id, candidate_kind, revision)`。
+- 新增 `material_quality_reports`：candidate revision、规则版本、报告 hash、`pass|warning|blocked`、不含内容的 issue code 列表、actor/time；唯一键绑定 revision 与 rules version。新增 `material_candidate_content_receipts`，仅保存已消费的一次性正文 operation UUID 和候选/owner/hash/actor/time，不存正文。
+- `candidate_kind` 仅允许 `input` 或 `reference`；外键必须约束候选所属批次/manifest component，不能跨批次挂接。
+- 此迁移不改 `evaluation_datasets`、`evaluation_samples`、`evaluation_references` 或旧 hash 字段。
+
+- [ ] **Step 1: 先写迁移红测**：断言 head 迁移后新增三表、检查约束/唯一性/FK 存在，旧 DAT-03 表及行 schema 不变；升级到 head 再降级到 `eval_0031` 应删除且只删除三张新表，之后重新升级成功。
+- [ ] **Step 2: 运行红测**
+
+Run: `cd backend; uv run pytest tests/test_material_candidates_migrations.py -q`
+Expected: FAIL，因为新增表和 migration 尚不存在。
+
+- [ ] **Step 3: 实现 Core table 与 `eval_0032`**：依赖 `eval_0031`，用显式 check/unique/FK/index，字符串 hash 约束与项目迁移惯例一致；不要在 migration 中写 Python 侧默认明文正文。
+- [ ] **Step 4: 复跑迁移回归**
+
+Run: `cd backend; uv run pytest tests/test_material_candidates_migrations.py -q`
+Expected: SQLite 可逆升级及 `tables.metadata` parity 通过；PostgreSQL parity 在 `TEST_POSTGRES_URI` 未设置时明确 skip，不得报为已运行。
+
+- [ ] **Step 5: 定向格式门禁并提交**
+
+Run: `cd backend; uv run ruff check app/evaluation/tables.py app/evaluation/migrations/versions/eval_0032_material_candidates.py tests/test_material_candidates_migrations.py; uv run ruff format --check app/evaluation/tables.py app/evaluation/migrations/versions/eval_0032_material_candidates.py tests/test_material_candidates_migrations.py`
+
+Commit: `feat(dat03): add candidate revision schema`
+
+### Task 2: AES-GCM 候选 artifact store 与 fail-closed 配置
+
+**Files:**
+- Create: `backend/app/evaluation/material_candidate_store.py`
+- Create: `backend/tests/test_material_candidate_store.py`
+- Create: `backend/tests/test_material_candidate_store_config.py`
+- Modify: `backend/app/gateway/deps.py`
+- Modify: `docs/DevPilot_部署与运维设计.md`
+
+**Interfaces:**
+
+Store contract: `CandidateArtifactBinding` is a frozen record containing `owner_id`, `batch_id`, `component_id`, `candidate_kind` (`input|reference`) and `revision`. `MaterialCandidateArtifactStore.write(artifact_id, payload, binding)` returns `artifact_id`, `sha256`, `size_bytes` and `key_version`; `read(artifact_id, expected_sha256, expected_size_bytes, binding)` returns authenticated plaintext bytes or raises a non-content-bearing store error.
+
+- [ ] **Step 1: 写失败安全测试**：AES-GCM round trip；磁盘 ciphertext 不包含输入 UTF-8 bytes；错误 AAD/binding、篡改 tag、错误 size/hash、无效 ID、路径 symlink、缺 key 均失败关闭；同 ID 同内容幂等、同 ID 异内容冲突；写入异常不留下可读半文件。
+- [ ] **Step 2: 运行红测**
+
+Run: `cd backend; uv run pytest tests/test_material_candidate_store.py -q`
+Expected: FAIL，因为 store module 不存在。
+
+- [ ] **Step 3: 实现 store**：复用 `qa_artifact_store.py` 的 AESGCM 与 AAD 模式，但使用独立的 `DEVPILOT_MATERIAL_CANDIDATE_DIR` 和 `DEVPILOT_MATERIAL_CANDIDATE_ENCRYPTION_KEY`；AAD 至少绑定 artifact ID、owner、batch、component、kind 和 revision。临时文件原子发布、限制文件权限、拒绝符号链接；数据库仅存密文引用与 hash/size/key version。
+- [ ] **Step 4: 在启动依赖中构造 store**：遵循现有 `evaluation_material_store` 模式建立 `app.state.evaluation_material_candidate_store`；路径/key 缺失或非法时不创建明文 fallback。测试通过临时 root 和合成 key 注入，不读取私有本机 config。
+- [ ] **Step 5: 运行回归和格式门禁**
+
+Run: `cd backend; uv run pytest tests/test_material_candidate_store.py tests/test_material_candidate_store_config.py -q; uv run ruff check app/evaluation/material_candidate_store.py app/gateway/deps.py tests/test_material_candidate_store.py tests/test_material_candidate_store_config.py; uv run ruff format --check app/evaluation/material_candidate_store.py app/gateway/deps.py tests/test_material_candidate_store.py tests/test_material_candidate_store_config.py`
+
+预期：列出的测试全通过；候选 store 配置测试使用 monkeypatch 隔离环境变量，不启动完整 Gateway lifespan。
+
+- [ ] **Step 6: 文档与提交**：写明仅变量名称、密钥生成方式/保管要求、备份与轮换前提，不写入真实值；运行 `git diff --check` 后提交 `feat(dat03): encrypt candidate artifacts at rest`。
+
+### Task 3: 候选 DTO、hash、确定性质量规则
+
+**Files:**
+- Create: `backend/app/evaluation/material_candidates.py`
+- Create: `backend/tests/test_material_candidates.py`
+- Reuse without changing parser semantics: `backend/app/evaluation/material_parser.py`
+
+**Interfaces:**
+
+```python
+class CandidateInputRow(BaseModel):
+    sample_id: str
+    input: str
+    source_ref: str
+    slice_tag: str = "default"
+
+class CandidateReferenceRow(BaseModel):
+    sample_id: str
+    expected: str
+    source_ref: str
+
+class CandidateSourceBinding(BaseModel):
+    artifact_id: str
+    artifact_sha256: str
+    parser_version: str
+    source_locations: list[dict[str, str | int]]
+
+class CandidateRevisionCreate(BaseModel):
+    operation_id: UUID
+    candidate_kind: Literal["input", "reference"]
+    persist_content: Literal[True]
+    authorization_basis: Literal["user_provided", "public_domain", "license", "contract", "explicit_consent"]
+    purpose: str
+    sensitivity: Literal["public", "internal", "confidential", "restricted"]
+    retention_until: datetime
+    expected_previous_revision: int
+    source_bindings: list[CandidateSourceBinding]
+    input_revision_id: str | None = None
+    input_revision_hash: str | None = None
+    input_rows: list[CandidateInputRow] | None = None
+    reference_rows: list[CandidateReferenceRow] | None = None
+```
+
+`CandidateIssue` contains a stable issue `code`, optional `sample_id`, and optional `source_ref`; it never contains text. `CandidateQualityReport` contains `status` (`pass|warning|blocked`), `rules_version`, `candidate_hash` and a stable ordered list of issues. `candidate_hash(kind, rows, source_manifest_hash, rules_version) -> str` hashes canonical JSON. `assess_candidate(input_rows, reference_rows, *, source_manifest_hash, rules_version) -> CandidateQualityReport` performs no I/O. `CandidateRevisionCreate` validation enforces exactly one row collection matching `candidate_kind`; reference candidates bind an existing input revision ID/hash and never infer expected text from inputs.
+
+- [ ] **Step 1: 写红测**：拒绝空/超长 input、非法/重复 sample ID、重复规范化 input、reference 指向不存在 input ID、重复 reference ID、缺失 source_ref；接受没有 reference 的 input 集；相同 canonical input/source/rules 产生相同 SHA-256；仅技术问题代码进入报告且任何 issue 不含原始输入/expected。
+- [ ] **Step 2: 运行红测**
+
+Run: `cd backend; uv run pytest tests/test_material_candidates.py -q`
+Expected: FAIL，DTO 和函数尚不存在。
+
+- [ ] **Step 3: 实现 strict DTO 与纯函数**：复用 `datasets.py` 的既有长度/ID边界及 normalized-question 规则；reference 仅做独立结构校验，不自动从 input 产生；issue 顺序稳定、输出 hash 字段稳定排序，质量通过不写审核状态。
+- [ ] **Step 4: 运行域测试和格式门禁**
+
+Run: `cd backend; uv run pytest tests/test_material_candidates.py tests/test_material_parser.py -q; uv run ruff check app/evaluation/material_candidates.py tests/test_material_candidates.py; uv run ruff format --check app/evaluation/material_candidates.py tests/test_material_candidates.py`
+Expected: 候选测试与现有 parser 回归通过；不得扩宽 parser 的允许格式或返回上限。
+
+- [ ] **Step 5: 提交**
+
+Commit: `feat(dat03): validate candidate revisions deterministically`
+
+### Task 4: Repository、来源追踪、追加修订与 quality report
+
+**Files:**
+- Create: `backend/app/evaluation/material_candidate_repository.py`
+- Create: `backend/tests/test_material_candidate_repository.py`
+
+**Interfaces:**
+
+Repository contracts: `create_revision(owner, batch_id, component_id, payload, artifact_metadata, source_manifest_hash, quality_report)` returns `CandidateRevisionMetadata` and atomically inserts revision/quality/write receipt; `list_revisions(owner, batch_id, component_id, kind)` returns `list[CandidateRevisionSummary]`; `get_revision_metadata(owner, batch_id, revision_id)` returns metadata only; `record_content_open(owner, revision_id, operation_id)` consumes a unique one-shot UUID and returns `CandidateContentReceipt`; `get_operation_receipt(owner, operation_id)` returns metadata only. Define each DTO in `material_candidates.py`: metadata includes IDs/kind/revision/content hash/size/key version/source hash/authorization metadata/status/timestamps; summary omits artifact path and plaintext; receipts omit payload and secrets.
+
+- [ ] **Step 1: 写红测**：owner 可读自己的 metadata；另一 owner 得统一 not-found；component/batch 错配拒绝；`input` 与 `reference` revision 序列独立；revision 单调追加、不覆盖旧 hash；重复 operation ID 冲突且 GET receipt 只返 metadata；candidate `retention_until` 必须 timezone-aware、在未来且不晚于任何 source artifact retention；并发 `expected_previous_revision` 过期时 conflict；批次清单 `component_count` 保持不变；仅成功写入 input candidate 后把组件状态更新为既有允许值 `candidate`；质量报告与 candidate hash/rules version 不匹配时事务拒绝。
+- [ ] **Step 2: 运行红测**
+
+Run: `cd backend; uv run pytest tests/test_material_candidate_repository.py -q`
+Expected: FAIL，因为 repository module 不存在。
+
+- [ ] **Step 3: 实现事务边界**：先通过 `material_batches.owner_id` 与 `material_components` 确认对象归属和当前状态；将加密 artifact metadata、candidate revision、quality report、operation receipt 原子写入；不在事务内执行解析/加密文件 I/O；若文件写入后 DB commit 未知，保留生成 ID 并按 operation ID 只读对账，不自动删除/重写以掩盖不确定状态。
+- [ ] **Step 4: 测试迁移/仓储/现有 intake**
+
+Run: `cd backend; uv run pytest tests/test_material_candidate_repository.py tests/test_material_intake.py tests/test_material_repository.py tests/test_material_candidates_migrations.py -q`
+Expected: 全部通过；现有批次 API 与 manifest 不回归。
+
+- [ ] **Step 5: 格式与提交**
+
+Run: `cd backend; uv run ruff check app/evaluation/material_candidate_repository.py tests/test_material_candidate_repository.py; uv run ruff format --check app/evaluation/material_candidate_repository.py tests/test_material_candidate_repository.py; git diff --check`
+
+Commit: `feat(dat03): persist sourced candidate revisions`
+
+### Task 5: Owner-scoped candidate routes 与正文显式访问
+
+**Files:**
+- Create: `backend/app/gateway/routers/evaluation_candidates.py`
+- Modify: `backend/app/gateway/app.py`
+- Modify: `backend/tests/test_material_candidate_router.py`
+
+**Interfaces:**
+- `POST /api/evaluation/material-batches/{batch_id}/components/{component_id}/candidates`：传 `operation_id`、`candidate_kind`、显式 source artifact/locator 映射和规范化候选 rows；要求当前登录用户有批次访问权及显式文本持久化授权。
+- `GET /api/evaluation/material-batches/{batch_id}/components/{component_id}/candidates`：metadata-only revisions/quality summaries，不返回 input/reference 明文。
+- `POST /api/evaluation/material-candidates/{revision_id}/content`：请求 `open_content=true`、一次性 operation UUID；校验 owner、批次/组件、retention、密文 hash/size/AAD，响应 `Cache-Control: private, no-store`。重复 operation 不能重放正文。
+- `GET /api/evaluation/material-candidates/operations/{operation_id}`：仅原 operation receipt metadata，用于未知 POST 对账。
+
+- [ ] **Step 1: 写红测**：跨 owner、Agent/internal caller、未显式 `open_content`、过期来源、密文篡改、重复 operation ID 均不能返回正文；正常 content 读取 no-store；list/get 默认不含 `input`、`expected`、明文 source excerpt、owner ID、storage path/key。
+- [ ] **Step 2: 运行红测**
+
+Run: `cd backend; uv run pytest tests/test_material_candidate_router.py -q`
+Expected: FAIL，因为 router/API 未注册。
+
+- [ ] **Step 3: 实现 router**：遵循 `evaluation_materials.py` 的安全错误映射、权限依赖与 owner context；候选写入前重新读取已映射附件并校验 owner、批次、uploaded 状态、保留期限、字节数及 SHA-256，再按记录的 parser version 解析并验证 source locator 存在；内容解密/JSON parse 放入 `asyncio.to_thread`；日志只记录 operation ID/对象 ID/错误类别，不记录正文。
+- [ ] **Step 4: API 与 intake 回归**
+
+Run: `cd backend; uv run pytest tests/test_material_candidate_router.py tests/test_material_repository.py tests/test_material_intake.py tests/test_material_parser.py -q`
+Expected: 全通过；所有显式内容响应均设置 no-store。
+
+- [ ] **Step 5: Ruff/format 并提交**
+
+Commit: `feat(dat03): expose owner-scoped candidate APIs`
+
+### Task 6: 批次页面的候选/质量交互
+
+**Files:**
+- Modify: `frontend/src/core/evaluation/material-batches.ts`
+- Modify: `frontend/src/app/workspace/material-batches/page.tsx`
+- Create: `tests/unit/core/evaluation/material-batches.test.ts`
+- Modify: `frontend/tests/e2e/material-batches.spec.ts`
+
+- [ ] **Step 1: 写 API/DOM 红测**：候选 GET 只呈现 metadata；POST 明确 operation UUID；质量 `pass` 标签显示“规则检查通过/待审核”而非“已批准”；reference 可缺省且不会显示为 PASS；切批次/关闭候选详情清除 input/expected；unknown POST 只 GET 原 receipt 不重放。
+- [ ] **Step 2: 运行指定测试**
+
+Run: `python scripts/pnpm.py test -- --run tests/unit/core/evaluation/material-batches.test.ts`
+Expected: FAIL，候选客户端方法与交互尚不存在。
+
+- [ ] **Step 3: 实现 TypeScript DTO/client**：metadata DTO 与一次性 plaintext DTO 分开；operation UUID 使用 `crypto.randomUUID()`；API 失败不缓存请求 body 或候选正文。
+- [ ] **Step 4: 实现页面状态**：按组件展示候选 revision、输入/reference 分区、来源 locator、质量问题代码和待人工状态；明确“生成/编辑并保存候选”确认；关闭面板、切换批次和卸载时清理正文状态。
+- [ ] **Step 5: 前端定向与现有 E2E**
+
+Run: `python scripts/pnpm.py check; python scripts/pnpm.py test -- --run tests/unit/core/evaluation/material-batches.test.ts; python scripts/pnpm.py test:e2e -- --grep "material batches"`
+Expected: typecheck、候选 API 单测与材料批次浏览器回归通过；记录浏览器依赖/环境 skip 原因，不扩大超时/不降低断言。
+
+- [ ] **Step 6: 提交**
+
+Commit: `feat(dat03): add candidate construction workspace`
+
+---
+
+### Task 7: DAT-03A 合同、状态与阶段交付收尾
+
+**Files:**
+- Modify: `docs/DevPilot_评测数据构建工作流.md`
+- Modify: `docs/DevPilot_Feature_Implementation_Spec.md`
+- Modify: `docs/DevPilot_实现进度与下一步.md`
+- Modify: `docs/DevPilot_Delivery_Status.md`
+
+- [ ] **Step 1: 核对文档 owner 与当前实现**：将 DAT-03A 候选版本、加密存储、来源追踪、质量报告与 API 映射到实际源码/tests 路径；明确 DAT-03B 人工审核/项目归档/冻结仍待 DAT-02 合同和单独计划，DAT-03C provider 建议仍未授权。
+- [ ] **Step 2: 更新领域合同摘要**：只改候选构建与状态相关段落，不重写 DAT-02 的 reference hash/approval 语义；链接本设计规格，保持目标合同与交付状态分开。
+- [ ] **Step 3: 更新进度/交付状态**：报告逐项精确验证范围、是否推送、精确 SHA Actions 终态；没有完成的 full Linux/PostgreSQL/Actions/merge/deployment/user acceptance 明确标未完成。
+- [ ] **Step 4: 运行文档门禁**
+
+Run: `git diff --check`
+
+Expected: whitespace check passes; all new links resolve; only the four listed docs and DAT-03A files are in scope.
+
+- [ ] **Step 5: DAT-03A 验证与交付**
+
+Run: `cd backend; make lint; make test-blocking-io; make test`
+
+Run: `python scripts/pnpm.py check; python scripts/pnpm.py format; python scripts/pnpm.py test`
+
+Run PostgreSQL migration parity with isolated `TEST_POSTGRES_URI` per `backend/AGENTS.md`; verify the `eval_0032` head/downgrade/upgrade. Do not use a business database.
+
+- [ ] **Step 6: 提交、推送和精确 SHA 核验**：按前述 task 的独立提交顺序完成；全量门禁后只推送该分支，记录最新精确 SHA 的每个 Actions job 终态。CI 通过不等于 merge、部署或真实用户验收。
+
+Commit: `docs(dat03): record candidate construction delivery evidence`
+
+## Self-review / execution stop rules
+
+- [ ] 每个 DAT-03A task 有独立 RED/GREEN，候选正文加密且 metadata/API 分离。
+- [ ] DAT-03B 未包含在本计划；DAT-02 reference 版本/hash/审核门槛未满足前不创建归档/冻结接口。
+- [ ] 没有 provider、真实模型/目标、自动审批或自动冻结实现。
+- [ ] 旧 dataset/run hash、既有 DAT-03 preview one-shot/receipt-only 路径保持兼容。
+- [ ] 全量测试、PostgreSQL parity、精确 SHA Actions、push、merge、deployment、acceptance 分开报告。
