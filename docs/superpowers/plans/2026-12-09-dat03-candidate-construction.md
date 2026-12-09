@@ -186,26 +186,44 @@ Commit: `feat(dat03): validate candidate revisions deterministically`
 **Files:**
 - Create: `backend/app/evaluation/material_candidate_repository.py`
 - Create: `backend/tests/test_material_candidate_repository.py`
+- Modify: `backend/app/evaluation/material_candidates.py` (metadata/receipt DTOs only)
 
-**Interfaces:**
+```python
+class MaterialCandidateRepository:
+    def __init__(self, session_factory, artifact_store: MaterialCandidateArtifactStore): ...
+    async def create_revision(self, owner: str, batch_id: str, component_id: str, payload: CandidateRevisionCreate, *, actor_id: str) -> CandidateRevisionMetadata: ...
+    async def list_revisions(self, owner: str, batch_id: str, component_id: str, kind: Literal["input", "reference"]) -> list[CandidateRevisionSummary]: ...
+    async def get_revision_metadata(self, owner: str, batch_id: str, revision_id: str) -> CandidateRevisionMetadata: ...
+    async def record_content_open(self, owner: str, revision_id: str, operation_id: UUID, *, actor_id: str) -> CandidateContentReceipt: ...
+    async def get_operation_receipt(self, owner: str, operation_id: UUID) -> CandidateOperationReceipt: ...
+```
 
-Repository contracts: `create_revision(owner, batch_id, component_id, payload, artifact_metadata, source_manifest_hash, quality_report)` returns `CandidateRevisionMetadata` and atomically inserts revision/quality/write receipt; `list_revisions(owner, batch_id, component_id, kind)` returns `list[CandidateRevisionSummary]`; `get_revision_metadata(owner, batch_id, revision_id)` returns metadata only; `record_content_open(owner, revision_id, operation_id)` consumes a unique one-shot UUID and returns `CandidateContentReceipt`; `get_operation_receipt(owner, operation_id)` returns metadata only. Define each DTO in `material_candidates.py`: metadata includes IDs/kind/revision/content hash/size/key version/source hash/authorization metadata/status/timestamps; summary omits artifact path and plaintext; receipts omit payload and secrets.
+Add `CandidateRevisionMetadata`, `CandidateRevisionSummary`, `CandidateContentReceipt`, and `CandidateOperationReceipt` to `material_candidates.py`; they are strict metadata-only DTOs. Candidate metadata includes IDs/batch/component/kind/revision, operation ID, content hash/size/key version, source-manifest version/digest, authorization basis/purpose/sensitivity/retention, actor/time, linked input revision/hash, and quality report summary. Summary omits encrypted artifact ID/path and all plaintext. `CandidateContentReceipt` returns operation/revision/hash/actor/time only. `CandidateOperationReceipt` has operation kind, candidate revision ID, hash and time; it never returns payload, encryption key, storage path, or source manifest.
 
-- [ ] **Step 1: 写红测**：owner 可读自己的 metadata；另一 owner 得统一 not-found；component/batch 错配拒绝；`input` 与 `reference` revision 序列独立；revision 单调追加、不覆盖旧 hash；重复 operation ID 冲突且 GET receipt 只返 metadata；candidate `retention_until` 必须 timezone-aware、在未来且不晚于任何 source artifact retention；并发 `expected_previous_revision` 过期时 conflict；批次清单 `component_count` 保持不变；仅成功写入 input candidate 后把组件状态更新为既有允许值 `candidate`；质量报告与 candidate hash/rules version 不匹配时事务拒绝。
+**Creation algorithm and transaction boundary:**
+
+1. `CandidateRevisionCreate` is the request payload; canonical plaintext artifact is `{"schema":"material-candidate.v1","candidate_kind":kind,"rows":[...],"source_locator_manifest":{"version":1,"bindings":[...]}}`. The manifest hash is SHA-256 over its canonical UTF-8 JSON. Sort artifact bindings by artifact ID and each location list by canonical JSON before hashing; reject duplicate artifact bindings/locations and source fields outside the source-binding DTO.
+2. In a short DB read, require owner-owned open batch, exact component, all explicitly bound artifacts mapped to that component in the same batch, `status=uploaded`, `parse_status=parsed`, matching artifact SHA/parser version, and `payload.retention_until` timezone-aware/future/no later than any source retention. For reference, resolve the exact same-owner/batch/component `input` revision ID+hash, decrypt it outside any DB transaction using its stored AAD binding, and derive its sample-ID set for membership assessment.
+3. Compute independent candidate and quality hashes using the validated payload and source manifest; verify the returned hashes agree with all reference bindings and versions. Generate a random `cand_<32 lowercase hex>` artifact ID and next revision=`expected_previous_revision+1`; write encrypted canonical payload outside DB transaction with `CandidateArtifactBinding(owner,batch,component,kind,revision)`.
+4. In one short DB transaction, revalidate batch/component/source artifact statuses and retention, recheck current revision equals `expected_previous_revision`, recheck referenced input revision identity/hash, and ensure operation ID is unused; insert candidate metadata + immutable quality report and update component status to existing `candidate` only after successful input candidate persistence. Do not alter `component_count`. If filesystem write/DB commit is uncertain, leave the immutable encrypted artifact in place and use GET-only original operation receipt; never delete/rewrite or auto retry.
+
+The `operation_id` on candidate revision is the candidate-create receipt. `record_content_open` inserts the separate one-shot `material_candidate_content_receipts` row; check both owner-scoped receipt namespaces before writing and return conflict for an already-used ID. The API route in Task 5 must consume this receipt before decrypting/responding, so a failed/unknown open cannot replay plaintext. DB report `issue_codes` serializes only `CandidateIssue` DTO fields (code/sample ID/source locator), never input/reference text.
+
+- [ ] **Step 1: 写红测**：owner 可读自己的 metadata；另一 owner 得统一 not-found；component/batch 错配拒绝；`input` 与 `reference` revision 序列独立；revision 单调追加、不覆盖旧 hash；重复 operation ID 冲突且 GET receipt 只返 metadata（candidate create 与 content-open operation 均覆盖）；candidate `retention_until` 必须 timezone-aware、在未来且不晚于任何 source artifact retention；并发 `expected_previous_revision` 过期时 conflict；批次清单 `component_count` 保持不变；仅成功写入 input candidate 后把组件状态更新为既有允许值 `candidate`；仓储重新计算的 quality report 与 candidate hash/rules version 必须匹配；调用者不能注入或覆盖报告。
 - [ ] **Step 2: 运行红测**
 
 Run: `cd backend; uv run pytest tests/test_material_candidate_repository.py -q`
 Expected: FAIL，因为 repository module 不存在。
 
-- [ ] **Step 3: 实现事务边界**：先通过 `material_batches.owner_id` 与 `material_components` 确认对象归属和当前状态；将加密 artifact metadata、candidate revision、quality report、operation receipt 原子写入；不在事务内执行解析/加密文件 I/O；若文件写入后 DB commit 未知，保留生成 ID 并按 operation ID 只读对账，不自动删除/重写以掩盖不确定状态。
+- [ ] **Step 3: 实现短读 → 加密写 → 短事务**：按上方 creation algorithm 查询 owner/batch/component/source mappings、retention、parser/hash 和 reference linkage；候选行/locator manifest canonicalize、计算 quality、加密 ArtifactStore write 全都在 DB 事务外。随后一个 transaction 重验 owner/状态/expected revision/input FK/source retention、重复 operation UUID，插入候选元数据和不可变 report，并只在成功 input candidate 后把组件 status 改为既有 `candidate`；任何 `component_count` 均不写。未知文件/DB 结果保留 artifact，使用同一 operation ID GET-only 对账，不做 delete/rewrite/retry。
 - [ ] **Step 4: 测试迁移/仓储/现有 intake**
 
-Run: `cd backend; uv run pytest tests/test_material_candidate_repository.py tests/test_material_intake.py tests/test_material_repository.py tests/test_material_candidates_migrations.py -q`
+Run: `cd backend; uv run --no-sync pytest tests/test_material_candidate_repository.py tests/test_material_intake.py tests/test_material_repository.py tests/test_material_candidates_migrations.py -q`
 Expected: 全部通过；现有批次 API 与 manifest 不回归。
 
 - [ ] **Step 5: 格式与提交**
 
-Run: `cd backend; uv run ruff check app/evaluation/material_candidate_repository.py tests/test_material_candidate_repository.py; uv run ruff format --check app/evaluation/material_candidate_repository.py tests/test_material_candidate_repository.py; git diff --check`
+Run: `cd backend; uv run --no-sync ruff check app/evaluation/material_candidate_repository.py app/evaluation/material_candidates.py tests/test_material_candidate_repository.py; uv run --no-sync ruff format --check app/evaluation/material_candidate_repository.py app/evaluation/material_candidates.py tests/test_material_candidate_repository.py; git diff --check`
 
 Commit: `feat(dat03): persist sourced candidate revisions`
 
