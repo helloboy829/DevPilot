@@ -26,3 +26,13 @@ From `backend/`:
 - `git diff --check` — **passed**.
 
 Full backend suite, Docker/services, private configuration/secrets, and push were not used/performed. Existing `.pytest-tmp/` was preserved; the isolated test base is `.pytest-tmp/task5-router/`.
+## Review fix verification (2026-12-10)
+
+- **Privacy finding fixed:** candidate response projection now excludes `actor_id`; actor UUID remains internal persistence/audit data. Router regressions assert the real fixture UUID and `actor_id` are absent from candidate create, list, candidate-create receipt, and content-open receipt responses.
+- Added cross-owner operation-receipt lookup regression (404) and setup-required human denial regression (403).
+- Added expired candidate retention content-open test: receipt is consumed first, request returns 410 without content, same operation replay returns 409, and metadata receipt remains content-free.
+- TDD RED: the strengthened response redaction test failed against the previous route because serialized `actor_id` exposed the owner UUID; after the route projection change, it passed.
+- Final focused router/repository/intake/parser suite after formatting: **52 passed**.
+- Ruff check passed; Ruff format check: **5 files already formatted**; `git diff --check` passed.
+- Permission-test scope: the repo’s human membership contract grants evaluation project read/write to every initialized human; no valid ordinary-human “missing permission” case exists. The tests exercise anonymous/internal/setup-required denial, while owner/project scope is enforced in repository/API tests.
+- Full suite, PostgreSQL, push and deployment remain unverified for this review fix.

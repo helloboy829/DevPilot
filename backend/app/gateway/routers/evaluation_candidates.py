@@ -90,7 +90,9 @@ async def _context(request: Request) -> tuple[str, MaterialCandidateRepository]:
 
 
 def _safe_metadata(value):
-    return value.model_dump(mode="json")
+    # actor_id is an internal audit identity and currently equals the owner ID;
+    # never serialize it through candidate metadata or receipt endpoints.
+    return value.model_dump(mode="json", exclude={"actor_id"})
 
 
 @router.post("/api/evaluation/material-batches/{batch_id}/components/{component_id}/candidates", status_code=201)

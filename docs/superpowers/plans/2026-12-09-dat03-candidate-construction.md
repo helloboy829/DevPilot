@@ -248,19 +248,19 @@ Commit: `feat(dat03): persist sourced candidate revisions`
 - `POST /api/evaluation/material-candidates/{revision_id}/content`：请求 `open_content=true`、一次性 operation UUID；先在数据库原子消费跨类型全局唯一的 content-open receipt，再校验 owner、批次/组件、retention、密文 hash/size/AAD 并解密。receipt 必须在首次解密/响应前提交；即使解密失败或结果未知也不能重放正文。响应 `Cache-Control: private, no-store`。
 - `GET /api/evaluation/material-candidates/operations/{operation_id}`：仅原 operation receipt metadata，用于未知 POST 对账。
 
-- [ ] **Step 1: 写红测**：跨 owner、Agent/internal caller、未显式 `open_content`、过期来源、密文篡改、重复 operation ID 均不能返回正文；正常 content 读取 no-store；list/get 默认不含 `input`、`expected`、明文 source excerpt、owner ID、storage path/key。
-- [ ] **Step 2: 运行红测**
+- [x] **Step 1: 写红测**：跨 owner、Agent/internal caller、setup-required user、未显式 `open_content`、过期 candidate retention、密文篡改、重复 operation ID 均不能返回正文；正常 content 读取 no-store；create/list/operation DTO 不含实际 owner UUID、`actor_id`、`input`、`expected`、明文 source excerpt、storage path/key。项目合同下所有 initialized humans 统一有 evaluation_projects read/write membership，因此不伪造普通用户 missing-role fixture；验证内部调用/setup 拒绝及 owner-scope repository tests。
+- [x] **Step 2: 运行红测**
 
 Run: `cd backend; uv run pytest tests/test_material_candidate_router.py -q`
 Expected: FAIL，因为 router/API 未注册。
 
-- [ ] **Step 3: 实现 route/bootstrap**：在 schema upgrade 后仅当 candidate encryption store 有效时初始化 `MaterialCandidateRepository`; router 遵循 `evaluation_materials.py` 的安全错误映射、权限依赖与 owner context，并给候选 JSON body 设置有界读取（不超过 encrypted store payload 上限加小的 DTO/JSON overhead）。候选写入前重新读取已映射附件并校验 owner、批次、component mapping、uploaded/parsed 状态、保留期限、字节数及 SHA-256，再按记录的 parser version 解析并验证 source locator 存在；content-open route 必须先 commit one-shot receipt 再解密/响应。内容解密/JSON parse 放入 `asyncio.to_thread`；日志只记录 operation ID/对象 ID/错误类别，不记录正文。
-- [ ] **Step 4: API 与 intake 回归**
+- [x] **Step 3: 实现 route/bootstrap**：在 schema upgrade 后仅当 candidate encryption store 有效时初始化 `MaterialCandidateRepository`; router 遵循 `evaluation_materials.py` 的安全错误映射、权限依赖与 owner context，并给候选 JSON body 设置有界读取（不超过 encrypted store payload 上限加小的 DTO/JSON overhead）。候选写入前重新读取已映射附件并校验 owner、批次、component mapping、uploaded/parsed 状态、保留期限、字节数及 SHA-256，再按记录的 parser version 解析并验证 source locator 存在；content-open route 必须先 commit one-shot receipt 再解密/响应。内容解密/JSON parse 放入 `asyncio.to_thread`；日志只记录 operation ID/对象 ID/错误类别，不记录正文。
+- [x] **Step 4: API 与 intake 回归**
 
 Run: `cd backend; uv run pytest tests/test_material_candidate_router.py tests/test_material_repository.py tests/test_material_intake.py tests/test_material_parser.py -q`
 Expected: 全通过；所有显式内容响应均设置 no-store。
 
-- [ ] **Step 5: Ruff/format 并提交**
+- [x] **Step 5: Ruff/format 并提交**
 
 Commit: `feat(dat03): expose owner-scoped candidate APIs`
 

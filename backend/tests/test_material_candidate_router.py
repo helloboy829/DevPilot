@@ -73,7 +73,7 @@ async def api(tmp_path):
     @app.middleware("http")
     async def auth(request: Request, call_next):
         if app.state.actor:
-            user = User(id=UUID(int=app.state.actor), email="synthetic@example.com", password_hash="x", system_role="user")
+            user = User(id=UUID(int=app.state.actor), email="synthetic@example.com", password_hash="x", system_role="user", needs_setup=getattr(app.state, "needs_setup", False))
             request.state.user = user
             request.state.auth_source = AUTH_SOURCE_INTERNAL if app.state.internal else AUTH_SOURCE_AUTH_DISABLED
             request.state.auth = AuthContext(user=user, permissions=app.state.permissions)
@@ -114,6 +114,9 @@ async def test_candidate_api_requires_human_authenticated_caller_and_configured_
     app.state.internal = True
     assert (await client.get(BASE)).status_code == 403
     app.state.internal = False
+    app.state.needs_setup = True
+    assert (await client.get(BASE)).status_code == 403
+    app.state.needs_setup = False
     app.state.evaluation_material_candidate_repo = None
     assert (await client.get(BASE)).status_code == 503
     app.state.evaluation_material_candidate_repo = object()
@@ -128,13 +131,17 @@ async def test_create_list_and_content_open_are_metadata_safe_and_receipt_preced
     assert created.status_code == 201, created.text
     metadata = created.json()
     metadata_text = json.dumps(metadata)
-    assert all(value not in metadata_text for value in ("Question one", "storage_key", "artifact_id", "owner_id", "cand_"))
+    assert all(value not in metadata_text for value in ("Question one", "storage_key", "artifact_id", "owner_id", "actor_id", str(UUID(int=1)), "cand_"))
     create_receipt = await client.get(f"/api/evaluation/material-candidates/operations/{metadata['operation_id']}")
     assert create_receipt.status_code == 200
-    assert all(value not in create_receipt.text for value in ("cand_", "storage_key", "Question one"))
+    assert all(value not in create_receipt.text for value in ("cand_", "storage_key", "Question one", "actor_id", str(UUID(int=1))))
+    app.state.actor = 2
+    cross_owner_receipt = await client.get(f"/api/evaluation/material-candidates/operations/{metadata['operation_id']}")
+    assert cross_owner_receipt.status_code == 404
+    app.state.actor = 1
     listed = await client.get(BASE)
     assert listed.status_code == 200
-    assert "Question one" not in listed.text and "owner_id" not in listed.text
+    assert all(value not in listed.text for value in ("Question one", "owner_id", "actor_id", str(UUID(int=1))))
     assert "no-store" in listed.headers["cache-control"]
     invalid_sentinel = "PRIVATE_INPUT_SENTINEL"
     invalid = await client.post(BASE, json=create_payload(operation_id=invalid_sentinel))
@@ -174,6 +181,7 @@ async def test_create_list_and_content_open_are_metadata_safe_and_receipt_preced
     assert replay.status_code == 409 and "Question one" not in replay.text
     receipt = await client.get(f"/api/evaluation/material-candidates/operations/{operation_id}")
     assert receipt.status_code == 200 and "Question one" not in receipt.text
+    assert "actor_id" not in receipt.text and str(UUID(int=1)) not in receipt.text
     assert "private" in receipt.headers["cache-control"] and "no-store" in receipt.headers["cache-control"]
 
 
@@ -204,6 +212,25 @@ async def test_candidate_routes_hide_other_owners_and_reject_unmapped_source_and
     )
     assert content_response.status_code == 413
     assert "no-store" in content_response.headers["cache-control"]
+
+
+@pytest.mark.asyncio
+async def test_expired_candidate_content_open_consumes_receipt_and_never_replays(api):
+    client, app, _, _ = api
+    created = await client.post(BASE, json=create_payload())
+    assert created.status_code == 201
+    revision_id = created.json()["revision_id"]
+    async with app.state.evaluation_material_candidate_repo.sf.begin() as session:
+        await session.execute(t.material_candidate_revisions.update().where(t.material_candidate_revisions.c.id == revision_id).values(retention_until=(datetime.now(UTC) - timedelta(minutes=1)).isoformat()))
+    operation_id = uuid4()
+    url = f"/api/evaluation/material-candidates/{revision_id}/content"
+    expired = await client.post(url, json={"operation_id": str(operation_id), "open_content": True})
+    assert expired.status_code == 410
+    assert "Question one" not in expired.text
+    replay = await client.post(url, json={"operation_id": str(operation_id), "open_content": True})
+    assert replay.status_code == 409
+    receipt = await client.get(f"/api/evaluation/material-candidates/operations/{operation_id}")
+    assert receipt.status_code == 200 and "Question one" not in receipt.text
 
 
 @pytest.mark.asyncio
