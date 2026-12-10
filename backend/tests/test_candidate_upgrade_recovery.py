@@ -58,6 +58,7 @@ REVISIONS = (
     "eval_0030",
     "eval_0031",
     "eval_0032",
+    "eval_0033",
 )
 ADDITIONS = (
     {"evaluation_review_tasks", "evaluation_review_task_assignments", "evaluation_review_task_decisions", "evaluation_review_task_resolutions", "evaluation_review_task_audit"},
@@ -83,6 +84,7 @@ ADDITIONS = (
     set(),
     set(),
     {"material_candidate_revisions", "material_quality_reports", "material_candidate_content_receipts"},
+    {"material_candidate_operations"},
 )
 PASSWORD = "SYNTHETIC_RECOVERY_PASSWORD_ONLY"
 
@@ -151,8 +153,9 @@ def unchanged(before, after, revision):
         assert after["tables"][name] == expected, "Historical table changed: " + name
     old_names = before["tables"].keys()
     before_definitions = [row for row in before["definitions"] if not (project_column_added and row[1] == "evaluation_projects")]
-    cancellation_constraints_added = revision in {"eval_0031", "eval_0032"}
-    candidate_owner_index_added = revision == "eval_0032"
+    cancellation_constraints_added = revision in {"eval_0031", "eval_0032", "eval_0033"}
+    candidate_owner_index_added = revision in {"eval_0032", "eval_0033"}
+    candidate_operation_registry_added = revision == "eval_0033"
     after_definitions = [
         row
         for row in after["definitions"]
@@ -161,6 +164,7 @@ def unchanged(before, after, revision):
         and not (dispatch_index_added and row[1] == "ix_evaluation_dispatch_run_project_started_id")
         and not (cancellation_constraints_added and row[2] in {"evaluation_performance_runs", "evaluation_performance_run_audit"})
         and not (candidate_owner_index_added and row[1] == "uq_evaluation_material_batch_id_owner")
+        and not (candidate_operation_registry_added and (row[1] == "material_candidate_operations" or row[1].startswith("tr_material_candidate_register_")))
     ]
     assert after_definitions == before_definitions
     if project_column_added:

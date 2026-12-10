@@ -50,6 +50,10 @@ AFTER_EVAL_0009 = {
     t.material_artifacts.name,
     t.material_artifact_components.name,
     t.material_preview_receipts.name,
+    t.material_candidate_revisions.name,
+    t.material_quality_reports.name,
+    t.material_candidate_content_receipts.name,
+    t.material_candidate_operations.name,
     t.performance_scenarios.name,
     t.performance_scenario_audit.name,
     t.performance_runs.name,
@@ -96,7 +100,7 @@ async def test_additive_upgrade_downgrade_and_repeat_preserve_every_previous_tab
         assert await snapshot() == before
         async with engine.connect() as conn:
             tables = set(await conn.run_sync(lambda c: inspect(c).get_table_names()))
-            expected = "eval_0009" if revision == "eval_0009" else "eval_0032"
+            expected = "eval_0009" if revision == "eval_0009" else "eval_0033"
             assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == expected
             assert (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one() == "SYNTHETIC_HARNESS"
             assert TASK_TABLES.isdisjoint(tables) if revision == "eval_0009" else TASK_TABLES.issubset(tables)
@@ -138,7 +142,7 @@ async def test_postgresql_owned_database_schema_parity_and_harness_ledger():
                 return compare_metadata(context, t.metadata)
 
             assert await conn.run_sync(compare) == []
-            assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0032"
+            assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0033"
             assert (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one() == "SYNTHETIC_HARNESS"
         await asyncio.to_thread(migrate, engine.url, "eval_0009")
         async with engine.connect() as conn:

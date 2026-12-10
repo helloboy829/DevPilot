@@ -62,6 +62,7 @@
 **Files:**
 - Modify: `backend/app/evaluation/tables.py`
 - Create: `backend/app/evaluation/migrations/versions/eval_0032_material_candidates.py`
+- Create in Task 4: `backend/app/evaluation/migrations/versions/eval_0033_material_candidate_operation_registry.py` (shared operation UUID namespace)
 - Create: `backend/tests/test_material_candidates_migrations.py`
 - Update current-head assertions in these tests only: `backend/tests/test_approval_requests_migrations.py`, `test_candidate_upgrade_recovery.py`, `test_dispatch_journal.py`, `test_evaluation_datasets.py`, `test_evaluation_plans.py`, `test_evaluation_registry.py`, `test_external_qa_quarantine_migrations.py`, `test_formal_approval_migrations.py`, `test_material_intake_migrations.py`, `test_performance_run_ledger_migrations.py`, `test_qa_assessments_migrations.py`, `test_qa_evidence.py`, `test_qa_execution.py`, `test_qa_independent_archives_migrations.py`, `test_qa_report_archives.py`, `test_qa_retests.py`, `test_request_version_repository.py`, and `test_review_tasks_migrations.py`. Preserve explicit downgrade targets.
 
@@ -71,22 +72,22 @@
 - `candidate_kind` 仅允许 `input` 或 `reference`；复合 FK 约束 batch owner、manifest component 和 reference 所绑定的同批次 input revision。`artifact_id` 是加密 candidate store 生成的 `cand_` + 32 位小写十六进制 ID，不引用上传源文件表；上传源文件映射保存在加密 source-locator manifest 中，并由 repository/API 校验。
 - DB 只保存 source-manifest version/hash；完整 locator manifest 必须与 rows 一起存在 AES-GCM ciphertext 中，不得建可存正文的普通 JSON 字段。
 - quality report 绑定必须 append-only；SQLite/PostgreSQL migration 都拒绝 UPDATE/DELETE，downgrade 移除对应 trigger/function。
-- 新增后，把现有测试中表示当前 head 的 `eval_0031` 断言更新为 `eval_0032`，但保留所有显式 downgrade target 与历史 migration revision。
+- `eval_0032` 后把现有 current-head 断言更新为 `eval_0032`; Task 4 adds `eval_0033` registry, then all current-head assertions become `eval_0033`. Preserve explicit downgrade targets and historical revision targets.
 - 此迁移不改 `evaluation_datasets`、`evaluation_samples`、`evaluation_references` 或旧 hash 字段。
 
-- [ ] **Step 1: 先写迁移红测**：断言 `eval_0032` 增加候选/质量/内容 receipt 三表和 Task 1 constraints；`eval_0033` 增加 operation registry/atomic insert triggers、回填已有 candidate/create 与 content-open receipts、同 UUID 跨类型冲突、downgrade 删除 registry/triggers/function。覆盖 batch-owner mismatch、`cand_<32 lowercase hex>` encrypted-store artifact ID、无 source artifact FK、candidate metadata 无 source-manifest JSON、quality UPDATE/DELETE 拒绝、legacy 数据/schema 不变和 head re-upgrade；更新 current-head 断言到 `eval_0033`，显式 downgrade targets 保持原值。
-- [ ] **Step 2: 运行红测**
+- [x] **Step 1: 先写迁移红测**：Task 1 `eval_0032` 回归断言候选/质量/content receipt 三表和对应 constraints；覆盖 batch-owner mismatch、`cand_<32 lowercase hex>` encrypted-store artifact ID、无 source artifact FK、candidate metadata 无 source-manifest JSON、quality UPDATE/DELETE 拒绝、legacy rows/schema 不变、SQLite metadata parity 和 downgrade/re-upgrade。Task 4 的独立 migration tests 覆盖 `eval_0033` registry/backfill/triggers/cross-kind UUID 约束；current-head 断言更新到 `eval_0033`，显式 downgrade targets 保持原值。
+- [x] **Step 2: 运行红测**
 
 Run: `cd backend; uv run --no-sync pytest tests/test_material_candidates_migrations.py -q`
 Expected: FAIL，因为新增表和 migration 尚不存在。
 
-- [ ] **Step 3: 实现 Core table 与 `eval_0032`**：依赖 `eval_0031`，用复合 owner FK、显式 check/unique/index；用 SQLite triggers 与 PostgreSQL trigger/function 对 quality report 增加 UPDATE/DELETE guards，并在 downgrade 对称删除；普通数据库列只保留 source-manifest version/hash，不写 locator manifest/body。
-- [ ] **Step 4: 复跑迁移回归**
+- [x] **Step 3: 实现 Core table 与 `eval_0032`**：依赖 `eval_0031`，用复合 owner FK、显式 check/unique/index；用 SQLite triggers 与 PostgreSQL trigger/function 对 quality report 增加 UPDATE/DELETE guards，并在 downgrade 对称删除；普通数据库列只保留 source-manifest version/hash，不写 locator manifest/body。
+- [x] **Step 4: 复跑迁移回归**
 
 Run: `cd backend; uv run --no-sync pytest tests/test_material_candidates_migrations.py -q`
 Expected: SQLite 可逆升级及 `tables.metadata` parity 通过；PostgreSQL parity 在 `TEST_POSTGRES_URI` 未设置时明确 skip，不得报为已运行。
 
-- [ ] **Step 5: 定向格式门禁并提交**
+- [x] **Step 5: 定向格式门禁并提交**
 
 Run: `cd backend; uv run --no-sync ruff check app/evaluation/tables.py app/evaluation/migrations/versions/eval_0032_material_candidates.py tests/test_material_candidates_migrations.py tests/test_candidate_upgrade_recovery.py; uv run --no-sync ruff format --check app/evaluation/tables.py app/evaluation/migrations/versions/eval_0032_material_candidates.py tests/test_material_candidates_migrations.py tests/test_candidate_upgrade_recovery.py`
 
@@ -105,21 +106,21 @@ Commit: `feat(dat03): add candidate revision schema`
 
 Store contract: `CandidateArtifactBinding` is a frozen record containing `owner_id`, `batch_id`, `component_id`, `candidate_kind` (`input|reference`) and `revision`. `MaterialCandidateArtifactStore.write(artifact_id, payload, binding)` returns `artifact_id`, `sha256`, `size_bytes` and `key_version`; `read(artifact_id, expected_sha256, expected_size_bytes, binding)` returns authenticated plaintext bytes or raises a non-content-bearing store error. Payload is one bounded canonical JSON document containing candidate rows and the versioned source-locator manifest; the DB stores only manifest version/digest, never that JSON document.
 
-- [ ] **Step 1: 写失败安全测试**：AES-GCM round trip；磁盘 ciphertext 不包含输入 UTF-8 bytes；错误 AAD/binding、篡改 tag、错误 size/hash、无效 ID、路径 symlink、缺 key 均失败关闭；同 ID 同内容幂等、同 ID 异内容冲突；写入异常不留下可读半文件。
-- [ ] **Step 2: 运行红测**
+- [x] **Step 1: 写失败安全测试**：AES-GCM round trip；磁盘 ciphertext 不包含输入 UTF-8 bytes；错误 AAD/binding、篡改 tag、错误 size/hash、无效 ID、路径 symlink、缺 key 均失败关闭；同 ID 同内容幂等、同 ID 异内容冲突；写入异常不留下可读半文件。
+- [x] **Step 2: 运行红测**
 
 Run: `cd backend; uv run pytest tests/test_material_candidate_store.py -q`
 Expected: FAIL，因为 store module 不存在。
 
-- [ ] **Step 3: 实现 store**：复用 `qa_artifact_store.py` 的 AESGCM 与 AAD 模式，但使用独立的 `DEVPILOT_MATERIAL_CANDIDATE_DIR` 和 `DEVPILOT_MATERIAL_CANDIDATE_ENCRYPTION_KEY`；AAD 至少绑定 artifact ID、owner、batch、component、kind 和 revision。临时文件原子发布、限制文件权限、拒绝符号链接；数据库仅存密文引用与 hash/size/key version。
-- [ ] **Step 4: 在启动依赖中构造 store**：遵循现有 `evaluation_material_store` 模式建立 `app.state.evaluation_material_candidate_store`；路径/key 缺失或非法时不创建明文 fallback。测试通过临时 root 和合成 key 注入，不读取私有本机 config。
-- [ ] **Step 5: 运行回归和格式门禁**
+- [x] **Step 3: 实现 store**：复用 `qa_artifact_store.py` 的 AESGCM 与 AAD 模式，但使用独立的 `DEVPILOT_MATERIAL_CANDIDATE_DIR` 和 `DEVPILOT_MATERIAL_CANDIDATE_ENCRYPTION_KEY`；AAD 至少绑定 artifact ID、owner、batch、component、kind 和 revision。临时文件原子发布、限制文件权限、拒绝符号链接；数据库仅存密文引用与 hash/size/key version。
+- [x] **Step 4: 在启动依赖中构造 store**：遵循现有 `evaluation_material_store` 模式建立 `app.state.evaluation_material_candidate_store`；路径/key 缺失或非法时不创建明文 fallback。测试通过临时 root 和合成 key 注入，不读取私有本机 config。
+- [x] **Step 5: 运行回归和格式门禁**
 
 Run: `cd backend; uv run pytest tests/test_material_candidate_store.py tests/test_material_candidate_store_config.py -q; uv run ruff check app/evaluation/material_candidate_store.py app/gateway/deps.py tests/test_material_candidate_store.py tests/test_material_candidate_store_config.py; uv run ruff format --check app/evaluation/material_candidate_store.py app/gateway/deps.py tests/test_material_candidate_store.py tests/test_material_candidate_store_config.py`
 
 预期：列出的测试全通过；候选 store 配置测试使用 monkeypatch 隔离环境变量，不启动完整 Gateway lifespan。
 
-- [ ] **Step 6: 文档与提交**：写明仅变量名称、密钥生成方式/保管要求、备份与轮换前提，不写入真实值；运行 `git diff --check` 后提交 `feat(dat03): encrypt candidate artifacts at rest`。
+- [x] **Step 6: 文档与提交**：写明仅变量名称、密钥生成方式/保管要求、备份与轮换前提，不写入真实值；运行 `git diff --check` 后提交 `feat(dat03): encrypt candidate artifacts at rest`。
 
 ### Task 3: 候选 DTO、hash、确定性质量规则
 
@@ -166,19 +167,19 @@ class CandidateRevisionCreate(BaseModel):
 
 `CandidateIssue` contains a stable issue `code`, optional `sample_id`, and optional `source_ref`; it never contains text. `CandidateQualityReport` is per one immutable candidate revision and contains `status` (`pass|warning|blocked`), `rules_version`, logical `candidate_hash`, `report_hash` and stable ordered issues. The logical `candidate_hash` covers normalized rows/source manifest/rules linkage and is distinct from the full canonical encrypted-payload digest stored as candidate `content_sha256`; `material_quality_reports.candidate_content_sha256` FK binds only to that payload digest, while repository logic folds/verifies the logical candidate hash in `report_hash`. `candidate_hash(kind, rows, source_manifest_hash, *, linked_input_revision_id=None, linked_input_hash=None) -> str` hashes canonical JSON with kind and (for references) the input revision binding. `assess_candidate(kind, rows, *, source_manifest_hash, linked_input_sample_ids=None, linked_input_revision_id=None, linked_input_hash=None, rules_version=CANDIDATE_QUALITY_RULES_VERSION) -> CandidateQualityReport` is a pure function: input checks row/ID/question uniqueness; reference checks unique IDs and membership in the supplied input sample-ID set. Structural invalidity raises one fixed non-content-bearing ValueError; data-quality findings return `blocked`/`warning` issue codes, never source prose. Input and reference reports are computed separately; the function never combines/saves them. `CandidateRevisionCreate` validation enforces exactly one row collection matching `candidate_kind`; reference candidates bind an existing input revision ID/hash and never infer expected text from inputs.
 
-- [ ] **Step 1: 写红测**：input assessments reject reference linkage; reference candidate/report hashes change when linked input revision ID or input hash changes. 使用项目已有边界（每批 1–500 行、ID `[A-Za-z0-9_-]{1,80}`、input/expected 最长 10,000 字符、source_ref 最长 500 字符、slice_tag 最长 80 字符）验证 DTO。input/reference 空集合、空/超长正文、非法/重复 ID 和缺失来源 locator 抛不回显正文的稳定错误；重复规范化 input、reference ID 不在已绑定 input ID 集中、reference 重复 ID 返回 `blocked` code。输入候选无 reference 仍可质量评估。固定 rows/order/source/rules/link 时 hash 相同；更换 candidate kind、source manifest hash、linked input revision/hash 或 rules version 时相应 hash/report hash 改变；issue 只含 code/ID/source locator，不含 input/expected 文本。分别调用 input 与 reference quality report，确保不存在合并/隐式联结行为。
-- [ ] **Step 2: 运行红测**
+- [x] **Step 1: 写红测**：input assessments reject reference linkage; reference candidate/report hashes change when linked input revision ID or input hash changes. 使用项目已有边界（每批 1–500 行、ID `[A-Za-z0-9_-]{1,80}`、input/expected 最长 10,000 字符、source_ref 最长 500 字符、slice_tag 最长 80 字符）验证 DTO。input/reference 空集合、空/超长正文、非法/重复 ID 和缺失来源 locator 抛不回显正文的稳定错误；重复规范化 input、reference ID 不在已绑定 input ID 集中、reference 重复 ID 返回 `blocked` code。输入候选无 reference 仍可质量评估。固定 rows/order/source/rules/link 时 hash 相同；更换 candidate kind、source manifest hash、linked input revision/hash 或 rules version 时相应 hash/report hash 改变；issue 只含 code/ID/source locator，不含 input/expected 文本。分别调用 input 与 reference quality report，确保不存在合并/隐式联结行为。
+- [x] **Step 2: 运行红测**
 
 Run: `cd backend; uv run --no-sync pytest tests/test_material_candidates.py -q`
 Expected: FAIL，DTO 和函数尚不存在。
 
-- [ ] **Step 3: 实现 strict DTO 与纯函数**：复用 `datasets.py` 的 `MAX_SAMPLES=500`、QASample 长度/ID 边界及 `normalized_question`；输入与 reference revision 独立校验与哈希，reference 检查只接收绑定 input revision 的 sample ID 集，不能读取/推定 expected；issue 顺序稳定、canonical hash 字段排序稳定，报告绑定 candidate hash + rules version，质量 pass 不写/不推断审核状态。
-- [ ] **Step 4: 运行域测试和格式门禁**
+- [x] **Step 3: 实现 strict DTO 与纯函数**：复用 `datasets.py` 的 `MAX_SAMPLES=500`、QASample 长度/ID 边界及 `normalized_question`；输入与 reference revision 独立校验与哈希，reference 检查只接收绑定 input revision 的 sample ID 集，不能读取/推定 expected；issue 顺序稳定、canonical hash 字段排序稳定，报告绑定 candidate hash + rules version，质量 pass 不写/不推断审核状态。
+- [x] **Step 4: 运行域测试和格式门禁**
 
 Run: `cd backend; uv run --no-sync pytest tests/test_material_candidates.py tests/test_material_parser.py -q; uv run --no-sync ruff check app/evaluation/material_candidates.py tests/test_material_candidates.py; uv run --no-sync ruff format --check app/evaluation/material_candidates.py tests/test_material_candidates.py`
 Expected: 候选测试与现有 parser 回归通过；不得扩宽 parser 的允许格式或返回上限。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 Commit: `feat(dat03): validate candidate revisions deterministically`
 
@@ -214,19 +215,19 @@ Add `CandidateRevisionMetadata`, `CandidateRevisionSummary`, `CandidateContentRe
 
 The `operation_id` on candidate revision is the candidate-create receipt. `record_content_open` inserts the separate one-shot `material_candidate_content_receipts` row; `eval_0033` triggers atomically reserve either UUID in one `material_candidate_operations` primary-key namespace, including backfilled receipts. Prechecks may return early conflicts but are not the uniqueness guarantee; trigger/registry insertion is the final race-safe invariant. The API route in Task 5 must consume this receipt before decrypting/responding, so a failed/unknown open cannot replay plaintext. DB report `issue_codes` serializes only `CandidateIssue` DTO fields (code/sample ID/source locator), never input/reference text.
 
-- [ ] **Step 1: 写红测**：owner 可读自己的 metadata；另一 owner 得统一 not-found；component/batch 错配拒绝；`input` 与 `reference` revision 序列独立；revision 单调追加、不覆盖旧 hash；重复 operation ID 冲突且 GET receipt 只返 metadata（candidate create 与 content-open operation 均覆盖），并以两个并发事务交错复现跨类型 UUID reuse 只有一个获胜；candidate `retention_until` 必须 timezone-aware、在未来且不晚于任何 source artifact retention；并发 `expected_previous_revision` 过期时 conflict；批次清单 `component_count` 保持不变；仅成功写入 input candidate 后把组件状态更新为既有允许值 `candidate`；仓储重新计算的 quality report 与 candidate hash/rules version 必须匹配；调用者不能注入或覆盖报告。
-- [ ] **Step 2: 运行红测**
+- [x] **Step 1: 写红测**：owner 可读自己的 metadata；另一 owner 得统一 not-found；component/batch 错配拒绝；`input` 与 `reference` revision 序列独立；revision 单调追加、不覆盖旧 hash；重复 operation ID 冲突且 GET receipt 只返 metadata（candidate create 与 content-open operation 均覆盖），并以两个并发事务交错复现跨类型 UUID reuse 只有一个获胜；candidate `retention_until` 必须 timezone-aware、在未来且不晚于任何 source artifact retention；并发 `expected_previous_revision` 过期时 conflict；批次清单 `component_count` 保持不变；仅成功写入 input candidate 后把组件状态更新为既有允许值 `candidate`；仓储重新计算的 quality report 与 candidate hash/rules version 必须匹配；调用者不能注入或覆盖报告。
+- [x] **Step 2: 运行红测**
 
 Run: `cd backend; uv run pytest tests/test_material_candidate_repository.py -q`
 Expected: FAIL，因为 repository module 不存在。
 
-- [ ] **Step 3: 实现短读 → 加密写 → 短事务**：按上方 creation algorithm 查询 owner/batch/component/source mappings、retention、parser/hash 和 reference linkage；候选行/locator manifest canonicalize、计算 quality、加密 ArtifactStore write 全都在 DB 事务外。随后一个 transaction 重验 owner/状态/expected revision/input FK/source retention、重复 operation UUID，插入候选元数据和不可变 report，并只在成功 input candidate 后把组件 status 改为既有 `candidate`；任何 `component_count` 均不写。未知文件/DB 结果保留 artifact，使用同一 operation ID GET-only 对账，不做 delete/rewrite/retry。
-- [ ] **Step 4: 测试迁移/仓储/现有 intake**
+- [x] **Step 3: 实现短读 → 加密写 → 短事务**：按上方 creation algorithm 查询 owner/batch/component/source mappings、retention、parser/hash 和 reference linkage；候选行/locator manifest canonicalize、计算 quality、加密 ArtifactStore write 全都在 DB 事务外。随后一个 transaction 重验 owner/状态/expected revision/input FK/source retention、重复 operation UUID，插入候选元数据和不可变 report，并只在成功 input candidate 后把组件 status 改为既有 `candidate`；任何 `component_count` 均不写。未知文件/DB 结果保留 artifact，使用同一 operation ID GET-only 对账，不做 delete/rewrite/retry。
+- [x] **Step 4: 测试迁移/仓储/现有 intake**
 
 Run: `cd backend; uv run --no-sync pytest tests/test_material_candidate_repository.py tests/test_material_intake.py tests/test_material_repository.py tests/test_material_candidates_migrations.py tests/test_candidate_upgrade_recovery.py -q`
 Expected: 全部通过；现有批次 API 与 manifest 不回归。
 
-- [ ] **Step 5: 格式与提交**
+- [x] **Step 5: 格式与提交**
 
 Run: `cd backend; uv run --no-sync ruff check app/evaluation/material_candidate_repository.py app/evaluation/material_candidates.py app/evaluation/tables.py app/evaluation/migrations/versions/eval_0033_material_candidate_operation_registry.py tests/test_material_candidate_repository.py tests/test_material_candidates_migrations.py tests/test_candidate_upgrade_recovery.py; uv run --no-sync ruff format --check app/evaluation/material_candidate_repository.py app/evaluation/material_candidates.py app/evaluation/tables.py app/evaluation/migrations/versions/eval_0033_material_candidate_operation_registry.py tests/test_material_candidate_repository.py tests/test_material_candidates_migrations.py tests/test_candidate_upgrade_recovery.py; git diff --check`
 
@@ -311,7 +312,7 @@ Run: `cd backend; make lint; make test-blocking-io; make test`
 
 Run: `python scripts/pnpm.py check; python scripts/pnpm.py format; python scripts/pnpm.py test`
 
-Run PostgreSQL migration parity with isolated `TEST_POSTGRES_URI` per `backend/AGENTS.md`; verify `eval_0032`/`eval_0033` head, downgrade and re-upgrade. Do not use a business database.
+Run PostgreSQL migration parity with isolated `TEST_POSTGRES_URI` per `backend/AGENTS.md`; verify `eval_0032`/`eval_0033` head, downgrade and re-upgrade. PostgreSQL execution is only claimed when isolated `TEST_POSTGRES_URI` is configured; otherwise record skipped. Do not use a business database.
 
 - [ ] **Step 6: 提交、推送和精确 SHA 核验**：按前述 task 的独立提交顺序完成；全量门禁后只推送该分支，记录最新精确 SHA 的每个 Actions job 终态。CI 通过不等于 merge、部署或真实用户验收。
 

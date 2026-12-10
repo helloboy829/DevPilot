@@ -12,7 +12,7 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
-from sqlalchemy import event, inspect, text
+from sqlalchemy import event, inspect, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -23,6 +23,7 @@ CANDIDATE_TABLES = {
     "material_candidate_revisions",
     "material_quality_reports",
     "material_candidate_content_receipts",
+    "material_candidate_operations",
 }
 LEGACY_TABLES = {
     "evaluation_datasets",
@@ -40,7 +41,7 @@ def migrate(url, target):
     config = Config()
     config.set_main_option("script_location", str(Path(schema.__file__).parent / "migrations"))
     config.attributes.update(engine_url=url, postgres_schema="")
-    (command.downgrade if target == "eval_0031" else command.upgrade)(config, target)
+    (command.downgrade if target in {"eval_0031", "eval_0032"} else command.upgrade)(config, target)
 
 
 def describe(connection, names):
@@ -92,6 +93,12 @@ async def test_candidate_migration_is_additive_constrained_and_reversible(tmp_pa
         assert CANDIDATE_TABLES <= names_at_head
         assert names_at_head - names_before == CANDIDATE_TABLES
         async with engine.connect() as connection:
+            trigger_names = await connection.execute(text("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'tr_material_candidate_register_%'"))
+            assert {row[0] for row in trigger_names} == {
+                "tr_material_candidate_register_create",
+                "tr_material_candidate_register_open",
+            }
+        async with engine.connect() as connection:
             batch_owner_indexes = await connection.run_sync(lambda conn: inspect(conn).get_indexes("evaluation_material_batches"))
         assert any(index["name"] == "uq_evaluation_material_batch_id_owner" and index["unique"] for index in batch_owner_indexes)
         async with engine.connect() as connection:
@@ -125,6 +132,8 @@ async def test_candidate_migration_is_additive_constrained_and_reversible(tmp_pa
         await asyncio.to_thread(migrate, engine.url, "eval_0031")
         assert await current_tables(engine) == names_before
         async with engine.connect() as connection:
+            remaining_triggers = await connection.execute(text("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'tr_material_candidate_register_%'"))
+            assert remaining_triggers.all() == []
             batch_owner_indexes = await connection.run_sync(lambda conn: inspect(conn).get_indexes("evaluation_material_batches"))
         assert all(index["name"] != "uq_evaluation_material_batch_id_owner" for index in batch_owner_indexes)
         await schema.upgrade_evaluation_schema(engine)
@@ -351,3 +360,52 @@ async def test_quality_reports_reject_update_and_delete_and_downgrade_drops_guar
     async with candidate_db.connect() as connection:
         restored = await connection.execute(text("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'tr_material_quality_reports_%'"))
         assert len(restored.all()) == 2
+
+
+@pytest.mark.asyncio
+async def test_operation_registry_backfills_and_atomically_rejects_cross_kind_reuse(tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'candidate-operation-registry.db'}")
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def enable_foreign_keys(connection, _record):
+        connection.execute("PRAGMA foreign_keys=ON")
+
+    try:
+        await schema.upgrade_evaluation_schema(engine)
+        await asyncio.to_thread(migrate, engine.url, "eval_0032")
+        async with engine.begin() as connection:
+            await connection.execute(tables.material_batches.insert().values(id="batch-a", owner_id="owner-a", name="batch", status="open", component_count=1, created_at="now", updated_at="now"))
+            await connection.execute(tables.material_components.insert().values(batch_id="batch-a", component_id="component-a", name="component", kind="llm", purpose="evaluation", status="parsed"))
+            await connection.execute(tables.material_candidate_revisions.insert().values(**candidate_values()))
+            await connection.execute(
+                tables.material_candidate_content_receipts.insert().values(
+                    operation_id="00000000-0000-4000-8000-000000000002", candidate_revision_id="candidate-a", owner_id="owner-a", content_sha256="a" * 64, actor_id="owner-a", created_at="now"
+                )
+            )
+
+        await schema.upgrade_evaluation_schema(engine)
+        async with engine.connect() as connection:
+            rows = await connection.execute(
+                select(tables.material_candidate_operations.c.operation_id, tables.material_candidate_operations.c.operation_kind, tables.material_candidate_operations.c.owner_id).order_by(
+                    tables.material_candidate_operations.c.operation_id
+                )
+            )
+            assert rows.all() == [
+                ("00000000-0000-4000-8000-000000000001", "candidate_create", "owner-a"),
+                ("00000000-0000-4000-8000-000000000002", "content_open", "owner-a"),
+            ]
+
+        reuse = "00000000-0000-4000-8000-000000000003"
+        candidate = {**candidate_values(), "id": "candidate-b", "revision": 2, "operation_id": reuse, "artifact_id": "cand_" + "b" * 32}
+        async with engine.begin() as connection:
+            await connection.execute(tables.material_candidate_revisions.insert().values(**candidate))
+        async with engine.begin() as connection:
+            with pytest.raises(IntegrityError):
+                await connection.execute(tables.material_candidate_content_receipts.insert().values(operation_id=reuse, candidate_revision_id="candidate-a", owner_id="owner-a", content_sha256="a" * 64, actor_id="owner-a", created_at="now"))
+        async with engine.connect() as connection:
+            registered = await connection.execute(select(tables.material_candidate_operations.c.operation_kind).where(tables.material_candidate_operations.c.operation_id == reuse))
+            assert registered.scalar_one() == "candidate_create"
+            conflicting_receipt = await connection.execute(select(tables.material_candidate_content_receipts.c.operation_id).where(tables.material_candidate_content_receipts.c.operation_id == reuse))
+            assert conflicting_receipt.first() is None
+    finally:
+        await engine.dispose()

@@ -331,7 +331,7 @@ class MaterialCandidateRepository:
             "source_manifest_version": _MANIFEST_VERSION,
             "source_manifest_sha256": manifest_hash,
             "authorization_basis": payload.authorization_basis,
-            "purpose": payload.purpose[:500],
+            "purpose": payload.purpose,
             "sensitivity": payload.sensitivity,
             "retention_until": _iso(payload.retention_until),
             "actor_id": actor_id,

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
+import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -119,6 +121,16 @@ def _input_request(*, operation_id=None, expected_previous_revision=0, retention
     )
 
 
+def test_candidate_purpose_rejects_values_over_database_limit():
+    with pytest.raises(ValueError):
+        CandidateRevisionCreate.model_validate({**_input_request().model_dump(), "purpose": "p" * 501})
+
+
+def test_candidate_purpose_accepts_exact_database_limit():
+    bounded = CandidateRevisionCreate.model_validate({**_input_request().model_dump(), "purpose": "p" * 500})
+    assert len(bounded.purpose) == 500
+
+
 def _reference_request(input_revision, *, operation_id=None, expected_previous_revision=0):
     return CandidateRevisionCreate.model_validate(
         {
@@ -153,6 +165,7 @@ async def test_create_persists_encrypted_candidate_and_repository_computed_quali
     metadata = await repository.create_revision("owner-a", "batch-a", "component-a", request, actor_id="actor-a")
 
     assert metadata.revision == 1
+    assert metadata.purpose == request.purpose
     assert metadata.candidate_kind == "input"
     assert metadata.operation_id == request.operation_id
     assert metadata.quality.status == "pass"
@@ -417,6 +430,54 @@ async def test_create_operation_id_cannot_be_reused_for_content_open(candidate_e
     metadata = await repository.create_revision("owner-a", "batch-a", "component-a", _input_request(operation_id=operation_id), actor_id="actor-a")
     with pytest.raises(Conflict):
         await repository.record_content_open("owner-a", metadata.revision_id, operation_id, actor_id="actor-a")
+
+
+@pytest.mark.asyncio
+async def test_concurrent_cross_kind_operation_id_reuse_has_one_winner(candidate_env, monkeypatch):
+    repository, _, store = candidate_env
+    initial = await repository.create_revision("owner-a", "batch-a", "component-a", _input_request(), actor_id="actor-a")
+    operation_id = uuid.uuid4()
+    write_started = threading.Event()
+    allow_write = threading.Event()
+    both_checks_completed = asyncio.Event()
+    call_count = 0
+    arrivals = 0
+    original_write = store.write
+    original_available = repository._operation_available
+
+    def gated_write(*args, **kwargs):
+        write_started.set()
+        allow_write.wait()
+        return original_write(*args, **kwargs)
+
+    async def synchronized_available(session, checked_operation_id):
+        nonlocal call_count, arrivals
+        await original_available(session, checked_operation_id)
+        call_count += 1
+        if call_count > 1:
+            arrivals += 1
+            if arrivals == 2:
+                both_checks_completed.set()
+            await both_checks_completed.wait()
+
+    monkeypatch.setattr(store, "write", gated_write)
+    monkeypatch.setattr(repository, "_operation_available", synchronized_available)
+    create_task = asyncio.create_task(
+        repository.create_revision(
+            "owner-a",
+            "batch-a",
+            "component-a",
+            _input_request(operation_id=operation_id, expected_previous_revision=1),
+            actor_id="actor-a",
+        )
+    )
+    assert await asyncio.to_thread(write_started.wait, 10)
+    open_task = asyncio.create_task(repository.record_content_open("owner-a", initial.revision_id, operation_id, actor_id="actor-a"))
+    await asyncio.sleep(0)
+    allow_write.set()
+    results = await asyncio.gather(create_task, open_task, return_exceptions=True)
+    assert sum(not isinstance(result, Exception) for result in results) == 1
+    assert sum(isinstance(result, Conflict) for result in results) == 1
 
 
 @pytest.mark.asyncio

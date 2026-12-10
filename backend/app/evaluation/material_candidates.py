@@ -51,7 +51,7 @@ class CandidateRevisionCreate(StrictDTO):
     candidate_kind: Literal["input", "reference"]
     persist_content: Literal[True]
     authorization_basis: Literal["user_provided", "public_domain", "license", "contract", "explicit_consent"]
-    purpose: str = Field(min_length=1, max_length=1_000)
+    purpose: str = Field(min_length=1, max_length=500)
     sensitivity: Literal["public", "internal", "confidential", "restricted"]
     retention_until: datetime
     expected_previous_revision: int = Field(ge=0)
