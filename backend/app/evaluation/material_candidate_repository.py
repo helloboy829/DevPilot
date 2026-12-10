@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import secrets
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID, uuid4
@@ -32,6 +33,20 @@ from app.evaluation.repository import Conflict, NotFound
 
 _MANIFEST_VERSION = 1
 _CANDIDATE_SCHEMA = "material-candidate.v1"
+
+
+@dataclass(frozen=True)
+class CandidateContentTarget:
+    """Private storage binding; never serialize or log this projection."""
+
+    artifact_id: str
+    batch_id: str
+    component_id: str
+    candidate_kind: Literal["input", "reference"]
+    revision: int
+    content_sha256: str
+    size_bytes: int
+    retention_until: str
 
 
 def _now() -> datetime:
@@ -512,6 +527,34 @@ class MaterialCandidateRepository:
             if report is None:
                 raise Conflict
             return self._metadata(candidate, report)
+
+    async def get_content_target(self, owner: str, revision_id: str) -> CandidateContentTarget:
+        """Return the private storage binding needed after a durable open receipt."""
+        async with self.sf() as session:
+            row = (
+                (
+                    await session.execute(
+                        select(
+                            t.material_candidate_revisions.c.batch_id,
+                            t.material_candidate_revisions.c.component_id,
+                            t.material_candidate_revisions.c.candidate_kind,
+                            t.material_candidate_revisions.c.revision,
+                            t.material_candidate_revisions.c.artifact_id,
+                            t.material_candidate_revisions.c.content_sha256,
+                            t.material_candidate_revisions.c.size_bytes,
+                            t.material_candidate_revisions.c.retention_until,
+                        ).where(
+                            t.material_candidate_revisions.c.owner_id == owner,
+                            t.material_candidate_revisions.c.id == revision_id,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                raise NotFound
+            return CandidateContentTarget(**dict(row))
 
     async def record_content_open(
         self,

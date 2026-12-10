@@ -6,6 +6,7 @@ import hashlib
 import json
 import threading
 import uuid
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -502,3 +503,33 @@ async def test_component_count_is_unchanged_for_reference_and_no_input(candidate
         component = (await session.execute(select(t.material_components))).mappings().one()
     assert batch["component_count"] == 1
     assert component["status"] == "candidate"
+
+
+@pytest.mark.asyncio
+async def test_private_content_target_is_owner_scoped_and_contains_only_storage_binding(candidate_env):
+    repository, _, _ = candidate_env
+    metadata = await repository.create_revision("owner-a", "batch-a", "component-a", _input_request(), actor_id="actor-a")
+
+    target = await repository.get_content_target("owner-a", metadata.revision_id)
+
+    target_fields = asdict(target)
+    assert set(target_fields) == {
+        "artifact_id",
+        "batch_id",
+        "component_id",
+        "candidate_kind",
+        "revision",
+        "content_sha256",
+        "size_bytes",
+        "retention_until",
+    }
+    assert target_fields["artifact_id"].startswith("cand_")
+    assert target_fields["batch_id"] == "batch-a"
+    assert target_fields["component_id"] == "component-a"
+    assert target_fields["candidate_kind"] == "input"
+    assert target_fields["revision"] == 1
+    assert target_fields["content_sha256"] == metadata.content_sha256
+    assert target_fields["size_bytes"] == metadata.size_bytes
+    assert target_fields["retention_until"] == metadata.retention_until.isoformat()
+    with pytest.raises(NotFound):
+        await repository.get_content_target("owner-b", metadata.revision_id)

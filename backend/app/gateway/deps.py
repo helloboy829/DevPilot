@@ -448,6 +448,7 @@ async def langgraph_runtime(app: FastAPI, startup_config: AppConfig) -> AsyncGen
         app.state.evaluation_export_repo = None
         app.state.evaluation_external_qa_repo = None
         app.state.evaluation_material_repo = None
+        app.state.evaluation_material_candidate_repo = None
         from app.evaluation.material_artifact_store import MaterialArtifactStore
 
         try:
@@ -462,6 +463,10 @@ async def langgraph_runtime(app: FastAPI, startup_config: AppConfig) -> AsyncGen
             from deerflow.persistence.engine import get_engine
 
             await upgrade_evaluation_schema(get_engine(), postgres_schema=config.database.postgres_schema if config.database.backend == "postgres" else "")
+            if app.state.evaluation_material_candidate_store is not None:
+                from app.evaluation.material_candidate_repository import MaterialCandidateRepository
+
+                app.state.evaluation_material_candidate_repo = MaterialCandidateRepository(sf, app.state.evaluation_material_candidate_store)
             app.state.evaluation_repo = EvaluationRepository(sf)
             from app.evaluation.authorized_exports import ExportPolicy, ExportRepository
 
