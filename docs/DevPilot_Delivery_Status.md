@@ -28,6 +28,14 @@
 
 # DevPilot 当前交付状态 / Current delivery status
 
+## DAT-03A receipt durability review fix — December 11, 2026
+
+- **PR/branch:** Draft PR #9, `codex/dat03-candidate-flow-design`, remains unmerged and undeployed. Review follow-up implementation was pushed as `d35991ecb157dbd0c0f1bfcfbaebe7170fd91f56`; remote branch was verified at that exact SHA. `.pytest-tmp/` remains local and untracked.
+- **Review fix:** Before candidate-create or one-shot content-open POST, the UI stores only the caller-generated operation UUID and operation kind in account-keyed `localStorage`. Neither candidate rows/reference answers nor request bodies are stored. Reload restores operations as unresolved without network activity; only explicit owner-scoped GET of the exact ID can reconcile, and both ID and operation kind must match before removal. Storage read/write failure blocks one-shot writes. Candidate-create notices show the actual quality status; rule status remains distinct from human approval.
+- **Verification on the pushed implementation tree:** `python scripts/pnpm.py format` and `check` passed; full frontend Rstest **1,503 passed / 0 failed / 0 skipped**; production frontend build succeeded; material-batches browser E2E **3 passed**, including reload restoration, no resend, metadata-only persistence, and storage-failure blocking. E2E server was stopped and port 3000 confirmed free.
+- **Backend/acceptance boundaries:** This follow-up changes frontend/docs only; it does not alter the prior backend evidence below. Windows backend full/Blocking IO failures, unrun Linux/PostgreSQL parity, and unimplemented DAT-03B/03C remain outstanding. These frontend checks do not establish full DAT-03 acceptance.
+- **Actions on implementation SHA:** exact `d35991ecb157dbd0c0f1bfcfbaebe7170fd91f56` query completed: `lint-frontend` and `lint-backend` **success**; the other 10 check runs **skipped**; Triage **startup_failure**. Thus Actions are not fully green. A later status-only commit requires its own exact-SHA CI query.
+
 ## DAT-03A isolated candidate checkpoint — December 10, 2026
 
 - **Branch/worktree:** `codex/dat03-candidate-flow-design` at `C:\Users\hasee\.codex\worktrees\dat03-design\DevPilot`; Task 5 checkpoint SHA `0dccb2d7e2b866e8b053af1840e315bebfaeb456` was pushed and verified on origin. Task 6 review-fix commits through `e33b875fd465822b8b0870b985460734c611c0ab` and Task 7 status docs are pushed. Branch push was verified at `714ec840f321f6cb4b77d3db3f50acc61c590151`, followed by status sync `709449c0422230ef95eb63b9556881ac772f3654`; both are on origin. No PR, merge or deployment is claimed.
