@@ -586,6 +586,7 @@ test("material batches reconcile a delayed unknown candidate create after switch
     name: "Candidate operation receipts need reconciliation",
   });
   await expect(unresolvedReceiptNotice).toBeVisible();
+  await expect(page.getByText("STALE_CANDIDATE_PLAINTEXT")).toHaveCount(0);
   await expect(unresolvedReceiptNotice.getByText(operationId)).toBeVisible();
   await page
     .getByRole("button", { name: "Check original operation receipt" })
