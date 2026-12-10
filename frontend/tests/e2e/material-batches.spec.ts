@@ -519,6 +519,13 @@ test("material batches reconcile a delayed unknown candidate create after switch
       const exactId = new URL(route.request().url()).pathname.split("/").at(-1);
       receiptOperationIds.push(exactId ?? "");
       expect(route.request().method()).toBe("GET");
+      if (receiptOperationIds.length === 1) {
+        await route.fulfill({
+          status: 503,
+          json: { detail: "receipt unavailable" },
+        });
+        return;
+      }
       await route.fulfill({
         headers: { "Cache-Control": "private, no-store" },
         json: {
@@ -575,6 +582,18 @@ test("material batches reconcile a delayed unknown candidate create after switch
   await expect.poll(() => receiptOperationIds.length).toBe(1);
   expect(candidatePosts).toBe(1);
   expect(receiptOperationIds).toEqual([operationId]);
+  const unresolvedReceiptNotice = page.getByRole("alert", {
+    name: "Candidate operation receipts need reconciliation",
+  });
+  await expect(unresolvedReceiptNotice).toBeVisible();
+  await expect(unresolvedReceiptNotice.getByText(operationId)).toBeVisible();
+  await page
+    .getByRole("button", { name: "Check original operation receipt" })
+    .click();
+  await expect.poll(() => receiptOperationIds.length).toBe(2);
+  expect(candidatePosts).toBe(1);
+  expect(receiptOperationIds).toEqual([operationId, operationId]);
+  await expect(unresolvedReceiptNotice).toHaveCount(0);
   await expect(page.getByText("STALE_CANDIDATE_PLAINTEXT")).toHaveCount(0);
   await expect(
     page.getByText(/Receipt found for the original operation ID/),
