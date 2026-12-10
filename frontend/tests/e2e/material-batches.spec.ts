@@ -415,3 +415,168 @@ test("material batches expose candidate metadata, explicit persistence, one-shot
   expect(candidateLists).toBe(3);
   await expect(page.getByText("synthetic", { exact: true })).toHaveCount(0);
 });
+
+test("material batches reconcile a delayed unknown candidate create after switching batches", async ({
+  page,
+}) => {
+  let candidatePosts = 0;
+  const receiptOperationIds: string[] = [];
+  let operationId = "";
+  let signalPostEntered!: () => void;
+  const postEntered = new Promise<void>((resolve) => {
+    signalPostEntered = resolve;
+  });
+  let releasePost!: () => void;
+  const postRelease = new Promise<void>((resolve) => {
+    releasePost = resolve;
+  });
+  mockLangGraphAPI(page, { threads: [] });
+  await page.route("**/api/evaluation/material-batches?*", (route) =>
+    route.fulfill({
+      json: {
+        batches: [
+          {
+            id: "race-batch-1",
+            name: "Race source batch",
+            status: "open",
+            component_count: 1,
+            created_at: "2026-11-22T10:00:00Z",
+            updated_at: "2026-11-22T10:00:00Z",
+            archived_at: null,
+          },
+          {
+            id: "race-batch-2",
+            name: "Race destination batch",
+            status: "open",
+            component_count: 0,
+            created_at: "2026-11-22T10:00:00Z",
+            updated_at: "2026-11-22T10:00:00Z",
+            archived_at: null,
+          },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/evaluation/material-batches/race-batch-1", (route) =>
+    route.fulfill({
+      json: {
+        id: "race-batch-1",
+        name: "Race source batch",
+        status: "open",
+        component_count: 1,
+        created_at: "2026-11-22T10:00:00Z",
+        updated_at: "2026-11-22T10:00:00Z",
+        archived_at: null,
+        components: [
+          {
+            component_id: "race-component",
+            name: "Race component",
+            kind: "agent",
+            purpose: "synthetic race",
+            status: "parsed",
+            reason: null,
+            artifact_ids: [],
+          },
+        ],
+        artifacts: [],
+      },
+    }),
+  );
+  await page.route("**/api/evaluation/material-batches/race-batch-2", (route) =>
+    route.fulfill({
+      json: {
+        id: "race-batch-2",
+        name: "Race destination batch",
+        status: "open",
+        component_count: 0,
+        created_at: "2026-11-22T10:00:00Z",
+        updated_at: "2026-11-22T10:00:00Z",
+        archived_at: null,
+        components: [],
+        artifacts: [],
+      },
+    }),
+  );
+  await page.route(
+    "**/api/evaluation/material-batches/race-batch-1/components/race-component/candidates",
+    async (route) => {
+      if (route.request().method() === "GET") {
+        await route.fulfill({ json: { input: [], reference: [] } });
+        return;
+      }
+      candidatePosts++;
+      const body = route.request().postDataJSON();
+      operationId = body.operation_id;
+      expect(body.persist_content).toBe(true);
+      signalPostEntered();
+      await postRelease;
+      await route.fulfill({ status: 503, json: { detail: "unknown outcome" } });
+    },
+  );
+  await page.route(
+    "**/api/evaluation/material-candidates/operations/*",
+    async (route) => {
+      const exactId = new URL(route.request().url()).pathname.split("/").at(-1);
+      receiptOperationIds.push(exactId ?? "");
+      expect(route.request().method()).toBe("GET");
+      await route.fulfill({
+        headers: { "Cache-Control": "private, no-store" },
+        json: {
+          operation_id: exactId,
+          operation_kind: "candidate_create",
+          candidate_revision_id: "race-candidate-revision",
+          content_sha256: "f".repeat(64),
+          created_at: "2026-11-22T10:00:00Z",
+        },
+      });
+    },
+  );
+
+  await page.goto("/workspace/material-batches");
+  await page
+    .getByRole("button", { name: "Open batch Race source batch" })
+    .click();
+  await page.getByRole("button", { name: "Load candidates" }).click();
+  await page.getByRole("button", { name: "Create input candidate" }).click();
+  await page
+    .getByLabel("Rows JSON")
+    .fill(
+      '[{"sample_id":"race","input":"STALE_CANDIDATE_PLAINTEXT","source_ref":"synthetic"}]',
+    );
+  await page
+    .getByLabel("Source bindings JSON (at least one parsed source)")
+    .fill(
+      '[{"artifact_id":"race-source","artifact_sha256":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","parser_version":"material-parser.v1","source_locations":[{"page":1}]}]',
+    );
+  await page.getByLabel("Purpose").fill("race fixture");
+  await page
+    .getByLabel("Retain until (ISO date/time)")
+    .fill("2027-01-01T00:00:00Z");
+  await page
+    .getByLabel(
+      "I explicitly confirm persisting this candidate content as a new revision.",
+    )
+    .check();
+  await page
+    .getByRole("button", { name: "Confirm and save candidate" })
+    .click();
+  await postEntered;
+  expect(candidatePosts).toBe(1);
+  expect(operationId).toMatch(/^[0-9a-f-]{36}$/i);
+
+  await page
+    .getByRole("button", { name: "Open batch Race destination batch" })
+    .click();
+  await expect(page.getByText("STALE_CANDIDATE_PLAINTEXT")).toHaveCount(0);
+  await expect(
+    page.getByText(/Receipt found for the original operation ID/),
+  ).toHaveCount(0);
+  releasePost();
+  await expect.poll(() => receiptOperationIds.length).toBe(1);
+  expect(candidatePosts).toBe(1);
+  expect(receiptOperationIds).toEqual([operationId]);
+  await expect(page.getByText("STALE_CANDIDATE_PLAINTEXT")).toHaveCount(0);
+  await expect(
+    page.getByText(/Receipt found for the original operation ID/),
+  ).toHaveCount(0);
+});

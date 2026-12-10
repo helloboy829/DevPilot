@@ -39,6 +39,12 @@ import type {
 } from "@/core/evaluation/material-batches";
 import { useI18n } from "@/core/i18n/hooks";
 
+type PendingCandidateOperation = {
+  operationId: string;
+  operationKind: "candidate_create" | "content_open";
+  needsReconciliation: boolean;
+};
+
 function formatDate(value: string, locale: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
@@ -88,6 +94,12 @@ export default function MaterialBatchesPage() {
     useState<MaterialCandidateContent | null>(null);
   const [candidateContentOpen, setCandidateContentOpen] = useState(false);
   const [candidateContentLoading, setCandidateContentLoading] = useState(false);
+  const [pendingCandidateOperations, setPendingCandidateOperations] = useState<
+    PendingCandidateOperation[]
+  >([]);
+  const [candidateReceiptLoadingId, setCandidateReceiptLoadingId] = useState<
+    string | null
+  >(null);
   const [previewArtifact, setPreviewArtifact] = useState<
     MaterialBatchDetail["artifacts"][number] | null
   >(null);
@@ -149,6 +161,51 @@ export default function MaterialBatchesPage() {
     );
   }
 
+  function rememberCandidateOperation(
+    operationId: string,
+    operationKind: PendingCandidateOperation["operationKind"],
+  ) {
+    setPendingCandidateOperations((current) => {
+      const existing = current.find((item) => item.operationId === operationId);
+      if (existing) return current;
+      return [
+        ...current,
+        { operationId, operationKind, needsReconciliation: false },
+      ];
+    });
+  }
+
+  function markCandidateOperationUnresolved(operationId: string) {
+    setPendingCandidateOperations((current) =>
+      current.map((item) =>
+        item.operationId === operationId
+          ? { ...item, needsReconciliation: true }
+          : item,
+      ),
+    );
+  }
+
+  function confirmCandidateOperation(operationId: string) {
+    setPendingCandidateOperations((current) =>
+      current.filter((item) => item.operationId !== operationId),
+    );
+  }
+
+  async function reconcilePendingCandidateOperation(operationId: string) {
+    if (candidateReceiptLoadingId) return;
+    setCandidateReceiptLoadingId(operationId);
+    try {
+      const receipt = await getMaterialCandidateOperation(operationId);
+      if (receipt.operation_id !== operationId)
+        throw new Error("Candidate operation receipt ID mismatch");
+      confirmCandidateOperation(operationId);
+    } catch {
+      markCandidateOperationUnresolved(operationId);
+    } finally {
+      setCandidateReceiptLoadingId(null);
+    }
+  }
+
   function clearCandidateWorkspace() {
     candidateEpoch.current += 1;
     setCandidateComponentId(null);
@@ -162,6 +219,8 @@ export default function MaterialBatchesPage() {
     setCandidateRetention("");
     setCandidatePersistConfirmed(false);
     setCandidateWriteUnknown(false);
+    setCandidateSaving(false);
+    setCandidateLoading(false);
     setCandidatePlaintext(null);
     setCandidateContentOpen(false);
     setCandidateContentLoading(false);
@@ -337,13 +396,19 @@ export default function MaterialBatchesPage() {
           : "Candidate saved; rule check passed / pending review.",
       );
     } catch (error) {
-      if (epoch !== candidateEpoch.current) return;
       if (error instanceof MaterialCandidateWriteUnknown) {
-        setCandidateWriteUnknown(true);
+        rememberCandidateOperation(error.operationId, "candidate_create");
+        if (epoch === candidateEpoch.current) {
+          setCandidateRowsText("");
+          setCandidateBindingsText("");
+        }
         try {
           const receipt = await getMaterialCandidateOperation(
             error.operationId,
           );
+          if (receipt.operation_id !== error.operationId)
+            throw new Error("Candidate operation receipt ID mismatch");
+          confirmCandidateOperation(error.operationId);
           if (epoch === candidateEpoch.current) {
             const componentId = candidateComponentId;
             const notice =
@@ -355,14 +420,19 @@ export default function MaterialBatchesPage() {
             if (await loadCandidates(componentId)) setCandidateNotice(notice);
           }
         } catch {
-          if (epoch === candidateEpoch.current)
+          markCandidateOperationUnresolved(error.operationId);
+          if (epoch === candidateEpoch.current) {
+            setCandidateWriteUnknown(true);
             setCandidateError(
               zh
-                ? "写入结果未知。已仅查询原操作 ID；请勿重试。"
-                : "Write outcome unknown. Only the original operation ID was checked; do not retry.",
+                ? "写入结果未知。已保留原操作 ID；请使用页面级回执检查。不会重放写入。"
+                : "Write outcome unknown. The original operation ID is retained for page-level receipt lookup. No write was replayed.",
             );
+          }
         }
-      } else {
+      } else if (epoch === candidateEpoch.current) {
+        setCandidateRowsText("");
+        setCandidateBindingsText("");
         setCandidateError(
           error instanceof Error && error.message === "invalid-form"
             ? zh
@@ -373,8 +443,6 @@ export default function MaterialBatchesPage() {
               : "Candidate could not be confirmed; plaintext was cleared.",
         );
       }
-      setCandidateRowsText("");
-      setCandidateBindingsText("");
     } finally {
       if (epoch === candidateEpoch.current) setCandidateSaving(false);
     }
@@ -403,9 +471,12 @@ export default function MaterialBatchesPage() {
         content.source_locator_manifest.bindings.length = 0;
       }
     } catch {
-      if (epoch !== candidateEpoch.current) return;
+      rememberCandidateOperation(operationId, "content_open");
       try {
         const receipt = await getMaterialCandidateOperation(operationId);
+        if (receipt.operation_id !== operationId)
+          throw new Error("Candidate operation receipt ID mismatch");
+        confirmCandidateOperation(operationId);
         if (epoch === candidateEpoch.current)
           setCandidateNotice(
             (zh
@@ -414,11 +485,12 @@ export default function MaterialBatchesPage() {
               receipt.operation_id,
           );
       } catch {
+        markCandidateOperationUnresolved(operationId);
         if (epoch === candidateEpoch.current)
           setCandidateError(
             zh
-              ? "正文访问结果未知；仅查询了原操作 ID，正文不会重放。"
-              : "Content-open outcome unknown; only the original operation ID was checked. Plaintext will not be replayed.",
+              ? "正文访问结果未知；原操作 ID 已保留在页面级回执检查中，正文不会重放。"
+              : "Content-open outcome unknown; the original operation ID is retained for page-level receipt lookup. Plaintext will not be replayed.",
           );
       }
     } finally {
@@ -466,6 +538,54 @@ export default function MaterialBatchesPage() {
             <p role="alert" className="text-destructive text-sm">
               {error}
             </p>
+          )}
+
+          {pendingCandidateOperations.some(
+            (operation) => operation.needsReconciliation,
+          ) && (
+            <section
+              role="alert"
+              aria-label={
+                zh
+                  ? "候选写入回执待核对"
+                  : "Candidate operation receipts need reconciliation"
+              }
+              className="space-y-2 rounded border border-amber-600 p-3 text-sm"
+            >
+              <p>
+                {zh
+                  ? "候选操作结果未知。不会自动重试或重放写入；请按原操作 ID 只读查询回执。"
+                  : "A candidate operation outcome is unknown. No write is retried or replayed; check its receipt using the original operation ID."}
+              </p>
+              {pendingCandidateOperations
+                .filter((operation) => operation.needsReconciliation)
+                .map((operation) => (
+                  <div
+                    key={operation.operationId}
+                    className="flex flex-wrap items-center gap-2"
+                  >
+                    <code className="break-all">{operation.operationId}</code>
+                    <button
+                      className="rounded border px-2 py-1 disabled:opacity-50"
+                      disabled={candidateReceiptLoadingId !== null}
+                      onClick={() =>
+                        void reconcilePendingCandidateOperation(
+                          operation.operationId,
+                        )
+                      }
+                      type="button"
+                    >
+                      {candidateReceiptLoadingId === operation.operationId
+                        ? zh
+                          ? "查询中…"
+                          : "Checking…"
+                        : zh
+                          ? "检查原操作回执"
+                          : "Check original operation receipt"}
+                    </button>
+                  </div>
+                ))}
+            </section>
           )}
 
           <section aria-label={zh ? "材料批次列表" : "Material batch list"}>
