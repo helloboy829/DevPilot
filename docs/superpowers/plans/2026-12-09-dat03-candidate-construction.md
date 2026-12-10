@@ -316,7 +316,7 @@ Run: `python scripts/pnpm.py check; python scripts/pnpm.py format; python script
 
 Run PostgreSQL migration parity with isolated `TEST_POSTGRES_URI` per `backend/AGENTS.md`; verify `eval_0032`/`eval_0033` head, downgrade and re-upgrade. PostgreSQL execution is only claimed when isolated `TEST_POSTGRES_URI` is configured; otherwise record skipped. Do not use a business database.
 
-- [ ] **Step 6: 提交、推送和精确 SHA 核验**：按前述 task 的独立提交顺序完成；全量门禁后只推送该分支，记录最新精确 SHA 的每个 Actions job 终态。CI 通过不等于 merge、部署或真实用户验收。
+- [x] **Step 6: 提交、推送和精确 SHA 核验**：Task 1–6 模块/审查修复及 Task 7 状态同步已分批提交并推送到 `codex/dat03-candidate-flow-design`；origin 核验 SHA `714ec840f321f6cb4b77d3db3f50acc61c590151` 与后续状态同步 `709449c0422230ef95eb63b9556881ac772f3654`。GitHub Actions API 对这两个精确 SHA 均返回 0 check runs/0 workflow runs；这是无 CI 结果，不是成功。full backend/PostgreSQL gates 未过/未运行，所以只推送候选分支，不创建 merge/deployment/acceptance 声明。CI 通过不等于 merge、部署或真实用户验收。
 
 Commit: `docs(dat03): record candidate construction delivery evidence`
 
