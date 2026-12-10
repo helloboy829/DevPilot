@@ -163,3 +163,255 @@ test("material batches show the frozen component denominator and safe file statu
   expect(receiptRequests).toBe(1);
   await expect(page.getByText("SYNTHETIC_PREVIEW_BODY")).toHaveCount(0);
 });
+
+test("material batches expose candidate metadata, explicit persistence, one-shot content and unknown-write reconciliation", async ({
+  page,
+}) => {
+  let candidateCreates = 0;
+  let candidateLists = 0;
+  let contentOpens = 0;
+  let receiptGets = 0;
+  let candidateOperationId = "";
+  mockLangGraphAPI(page, { threads: [] });
+  await page.route("**/api/evaluation/material-batches?*", (route) =>
+    route.fulfill({
+      json: {
+        batches: [
+          {
+            id: "batch-1",
+            name: "Synthetic intake",
+            status: "open",
+            component_count: 1,
+            created_at: "2026-11-22T10:00:00Z",
+            updated_at: "2026-11-22T10:00:00Z",
+            archived_at: null,
+          },
+          {
+            id: "batch-2",
+            name: "Other synthetic batch",
+            status: "open",
+            component_count: 0,
+            created_at: "2026-11-22T10:00:00Z",
+            updated_at: "2026-11-22T10:00:00Z",
+            archived_at: null,
+          },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/evaluation/material-batches/batch-1", (route) =>
+    route.fulfill({
+      json: {
+        id: "batch-1",
+        name: "Synthetic intake",
+        status: "open",
+        component_count: 1,
+        created_at: "2026-11-22T10:00:00Z",
+        updated_at: "2026-11-22T10:00:00Z",
+        archived_at: null,
+        components: [
+          {
+            component_id: "search",
+            name: "Search assistant",
+            kind: "agent",
+            purpose: "Synthetic fixture",
+            status: "parsed",
+            reason: null,
+            artifact_ids: ["source-1"],
+          },
+        ],
+        artifacts: [],
+      },
+    }),
+  );
+  await page.route("**/api/evaluation/material-batches/batch-2", (route) =>
+    route.fulfill({
+      json: {
+        id: "batch-2",
+        name: "Other synthetic batch",
+        status: "open",
+        component_count: 0,
+        created_at: "2026-11-22T10:00:00Z",
+        updated_at: "2026-11-22T10:00:00Z",
+        archived_at: null,
+        components: [],
+        artifacts: [],
+      },
+    }),
+  );
+  await page.route(
+    "**/api/evaluation/material-batches/batch-1/components/search/candidates",
+    async (route) => {
+      if (route.request().method() === "GET") {
+        candidateLists++;
+        await route.fulfill({
+          headers: { "Cache-Control": "private, no-store" },
+          json: {
+            input: [
+              {
+                revision_id: "candidate-1",
+                batch_id: "batch-1",
+                component_id: "search",
+                candidate_kind: "input",
+                revision: 1,
+                operation_id: "create-op-1",
+                content_sha256: "a".repeat(64),
+                source_manifest_version: 1,
+                source_manifest_sha256: "b".repeat(64),
+                authorization_basis: "user_provided",
+                purpose: "synthetic fixture",
+                sensitivity: "internal",
+                retention_until: "2027-01-01T00:00:00Z",
+                created_at: "2026-11-22T10:00:00Z",
+                linked_input_revision_id: null,
+                linked_input_hash: null,
+                quality: {
+                  status: "pass",
+                  rules_version: "dat03-candidate-quality-v1",
+                  report_sha256: "c".repeat(64),
+                  issues: [],
+                },
+              },
+            ],
+            reference: [],
+          },
+        });
+        return;
+      }
+      candidateCreates++;
+      const body = route.request().postDataJSON();
+      candidateOperationId = body.operation_id;
+      expect(body.persist_content).toBe(true);
+      expect(body.operation_id).toMatch(/^[0-9a-f-]{36}$/i);
+      await route.fulfill({ status: 503, json: { detail: "unknown" } });
+    },
+  );
+  await page.route(
+    "**/api/evaluation/material-candidates/candidate-1/content",
+    async (route) => {
+      contentOpens++;
+      const body = route.request().postDataJSON();
+      expect(body.open_content).toBe(true);
+      expect(body.operation_id).toMatch(/^[0-9a-f-]{36}$/i);
+      await route.fulfill({
+        headers: { "Cache-Control": "private, no-store" },
+        json: {
+          operation_id: body.operation_id,
+          schema: "material-candidate.v1",
+          candidate_kind: "input",
+          rows: [
+            {
+              sample_id: "sample-1",
+              input: "SYNTHETIC_CANDIDATE_PLAINTEXT",
+              source_ref: "page 1",
+            },
+          ],
+          source_locator_manifest: {
+            version: 1,
+            bindings: [
+              {
+                artifact_id: "source-1",
+                artifact_sha256: "d".repeat(64),
+                parser_version: "material-parser.v1",
+                source_locations: [{ page: 1 }],
+              },
+            ],
+          },
+        },
+      });
+    },
+  );
+  await page.route(
+    "**/api/evaluation/material-candidates/operations/*",
+    async (route) => {
+      receiptGets++;
+      const operationId = new URL(route.request().url()).pathname
+        .split("/")
+        .at(-1);
+      expect(route.request().method()).toBe("GET");
+      expect(operationId).toBe(candidateOperationId);
+      await route.fulfill({
+        headers: { "Cache-Control": "private, no-store" },
+        json: {
+          operation_id: operationId,
+          operation_kind: "candidate_create",
+          candidate_revision_id: "candidate-2",
+          content_sha256: "e".repeat(64),
+          created_at: "2026-11-22T10:00:00Z",
+        },
+      });
+    },
+  );
+
+  await page.goto("/workspace/material-batches");
+  await page
+    .getByRole("button", { name: "Open batch Synthetic intake" })
+    .click();
+  await page.getByRole("button", { name: "Load candidates" }).click();
+  await expect(
+    page.getByText("Rule check passed / pending review"),
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      "No reference candidate (optional); this does not mean evaluation PASS.",
+    ),
+  ).toBeVisible();
+  await expect(page.getByText("SYNTHETIC_CANDIDATE_PLAINTEXT")).toHaveCount(0);
+  await page.getByRole("button", { name: "Open content once" }).click();
+  await expect(page.getByText("SYNTHETIC_CANDIDATE_PLAINTEXT")).toBeVisible();
+  expect(contentOpens).toBe(1);
+  await page.getByRole("button", { name: "Close and clear content" }).click();
+  await expect(page.getByText("SYNTHETIC_CANDIDATE_PLAINTEXT")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Create input candidate" }).click();
+  await page
+    .getByLabel("Rows JSON")
+    .fill(
+      '[{"sample_id":"secret","input":"SWITCH_CLEAR_SENTINEL","source_ref":"page 1"}]',
+    );
+  await page
+    .getByRole("button", { name: "Open batch Other synthetic batch" })
+    .click();
+  await expect(
+    page.getByRole("region", { name: "Candidate editor" }),
+  ).toHaveCount(0);
+  await expect(page.getByText("SWITCH_CLEAR_SENTINEL")).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Open batch Synthetic intake" })
+    .click();
+  await page.getByRole("button", { name: "Load candidates" }).click();
+  await expect(
+    page.getByText("Rule check passed / pending review"),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Create input candidate" }).click();
+  await page
+    .getByLabel("Rows JSON")
+    .fill(
+      '[{"sample_id":"sample-2","input":"synthetic","source_ref":"page 1"}]',
+    );
+  await page
+    .getByLabel("Source bindings JSON (at least one parsed source)")
+    .fill(
+      '[{"artifact_id":"source-1","artifact_sha256":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","parser_version":"material-parser.v1","source_locations":[{"page":1}]}]',
+    );
+  await page.getByLabel("Purpose").fill("synthetic candidate test");
+  await page
+    .getByLabel("Retain until (ISO date/time)")
+    .fill("2027-01-01T00:00:00Z");
+  expect(candidateCreates).toBe(0);
+  await page
+    .getByLabel(
+      "I explicitly confirm persisting this candidate content as a new revision.",
+    )
+    .check();
+  await page
+    .getByRole("button", { name: "Confirm and save candidate" })
+    .click();
+  await expect(
+    page.getByText(/Receipt found for the original operation ID/),
+  ).toBeVisible();
+  expect(candidateCreates).toBe(1);
+  expect(receiptGets).toBe(1);
+  expect(candidateLists).toBe(3);
+  await expect(page.getByText("synthetic", { exact: true })).toHaveCount(0);
+});

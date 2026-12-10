@@ -1,0 +1,127 @@
+import { afterEach, expect, it, rs } from "@rstest/core";
+
+const state = rs.hoisted(() => ({ api: rs.fn() }));
+rs.mock("@/core/evaluation/api", () => ({ evaluationApi: state.api }));
+
+import {
+  createMaterialCandidate,
+  getMaterialCandidateContent,
+  getMaterialCandidateOperation,
+  listMaterialCandidates,
+  MaterialCandidateWriteUnknown,
+} from "@/core/evaluation/material-batches";
+
+const inputCandidate = {
+  candidate_kind: "input" as const,
+  persist_content: true as const,
+  authorization_basis: "user_provided" as const,
+  purpose: "synthetic test fixture",
+  sensitivity: "internal" as const,
+  retention_until: "2027-01-01T00:00:00Z",
+  expected_previous_revision: 0,
+  source_bindings: [
+    {
+      artifact_id: "artifact/1",
+      artifact_sha256: "a".repeat(64),
+      parser_version: "material-parser.v1",
+      source_locations: [{ page: 1 }],
+    },
+  ],
+  input_rows: [
+    { sample_id: "s1", input: "synthetic input", source_ref: "page 1" },
+  ],
+};
+
+afterEach(() => {
+  state.api.mockReset();
+});
+
+it("lists metadata only and preserves input/reference separation", async () => {
+  const response = { input: [{ revision_id: "in1" }], reference: [] };
+  state.api.mockResolvedValue(response);
+  await expect(listMaterialCandidates("batch/1", "component 1")).resolves.toBe(
+    response,
+  );
+  expect(state.api).toHaveBeenCalledWith(
+    "evaluation/material-batches/batch%2F1/components/component%201/candidates",
+    undefined,
+    "GET",
+    262144,
+  );
+});
+
+it("creates with a fresh UUID and explicit persist confirmation in the body", async () => {
+  const operationId = "00000000-0000-4000-8000-000000000001";
+  const randomUUID = rs
+    .spyOn(crypto, "randomUUID")
+    .mockReturnValue(operationId);
+  state.api.mockResolvedValue({
+    operation_id: operationId,
+    revision_id: "rev1",
+  });
+
+  await createMaterialCandidate("batch1", "component1", inputCandidate);
+
+  expect(state.api).toHaveBeenCalledWith(
+    "evaluation/material-batches/batch1/components/component1/candidates",
+    { ...inputCandidate, operation_id: operationId },
+    "POST",
+    12 * 1024 * 1024,
+  );
+  randomUUID.mockRestore();
+});
+
+it("opens plaintext only through a distinct one-shot content DTO", async () => {
+  const content = {
+    operation_id: "open-id",
+    schema: "material-candidate.v1",
+    candidate_kind: "input",
+    rows: [],
+    source_locator_manifest: { version: 1, bindings: [] },
+  };
+  state.api.mockResolvedValue(content);
+  await expect(
+    getMaterialCandidateContent("revision 1", "open-id"),
+  ).resolves.toBe(content);
+  expect(state.api).toHaveBeenCalledWith(
+    "evaluation/material-candidates/revision%201/content",
+    { operation_id: "open-id", open_content: true },
+    "POST",
+    12 * 1024 * 1024,
+  );
+});
+
+it("reconciles an uncertain write by reading the exact original operation ID", async () => {
+  const receipt = {
+    operation_id: "same-operation",
+    operation_kind: "candidate_create",
+  };
+  state.api.mockResolvedValue(receipt);
+  await expect(getMaterialCandidateOperation("same-operation")).resolves.toBe(
+    receipt,
+  );
+  expect(state.api).toHaveBeenCalledTimes(1);
+  expect(state.api).toHaveBeenCalledWith(
+    "evaluation/material-candidates/operations/same-operation",
+    undefined,
+    "GET",
+    16384,
+  );
+});
+
+it("surfaces only the generated operation ID after uncertain POST and never replays", async () => {
+  const operationId = "00000000-0000-4000-8000-000000000002";
+  const randomUUID = rs
+    .spyOn(crypto, "randomUUID")
+    .mockReturnValue(operationId);
+  state.api.mockRejectedValue(new Error("network failure"));
+
+  await expect(
+    createMaterialCandidate("batch1", "component1", inputCandidate),
+  ).rejects.toMatchObject({
+    name: MaterialCandidateWriteUnknown.name,
+    operationId,
+  });
+  expect(state.api).toHaveBeenCalledTimes(1);
+  randomUUID.mockRestore();
+});

@@ -17,14 +17,23 @@ import {
   WorkspaceHeader,
 } from "@/components/workspace/workspace-container";
 import {
+  createMaterialCandidate,
   getMaterialBatch,
+  getMaterialCandidateContent,
+  getMaterialCandidateOperation,
   getMaterialPreviewReceipt,
   listMaterialBatches,
+  listMaterialCandidates,
+  MaterialCandidateWriteUnknown,
   previewMaterialAttachment,
 } from "@/core/evaluation/material-batches";
 import type {
   MaterialBatchDetail,
   MaterialBatchSummary,
+  MaterialCandidateContent,
+  MaterialCandidateCreate,
+  MaterialCandidateList,
+  MaterialCandidateMetadata,
   MaterialPreviewReceipt,
   MaterialPreviewResult,
 } from "@/core/evaluation/material-batches";
@@ -50,6 +59,35 @@ export default function MaterialBatchesPage() {
   const [error, setError] = useState<string | null>(null);
   const requestEpoch = useRef(0);
   const previewEpoch = useRef(0);
+  const candidateEpoch = useRef(0);
+  const [candidateComponentId, setCandidateComponentId] = useState<
+    string | null
+  >(null);
+  const [candidateList, setCandidateList] =
+    useState<MaterialCandidateList | null>(null);
+  const [candidateLoading, setCandidateLoading] = useState(false);
+  const [candidateError, setCandidateError] = useState<string | null>(null);
+  const [candidateNotice, setCandidateNotice] = useState<string | null>(null);
+  const [candidateEditorOpen, setCandidateEditorOpen] = useState(false);
+  const [candidateKind, setCandidateKind] = useState<"input" | "reference">(
+    "input",
+  );
+  const [candidateRowsText, setCandidateRowsText] = useState("");
+  const [candidateBindingsText, setCandidateBindingsText] = useState("");
+  const [candidatePurpose, setCandidatePurpose] = useState("");
+  const [candidateAuthorization, setCandidateAuthorization] =
+    useState<MaterialCandidateCreate["authorization_basis"]>("user_provided");
+  const [candidateSensitivity, setCandidateSensitivity] =
+    useState<MaterialCandidateCreate["sensitivity"]>("internal");
+  const [candidateRetention, setCandidateRetention] = useState("");
+  const [candidatePersistConfirmed, setCandidatePersistConfirmed] =
+    useState(false);
+  const [candidateSaving, setCandidateSaving] = useState(false);
+  const [candidateWriteUnknown, setCandidateWriteUnknown] = useState(false);
+  const [candidatePlaintext, setCandidatePlaintext] =
+    useState<MaterialCandidateContent | null>(null);
+  const [candidateContentOpen, setCandidateContentOpen] = useState(false);
+  const [candidateContentLoading, setCandidateContentLoading] = useState(false);
   const [previewArtifact, setPreviewArtifact] = useState<
     MaterialBatchDetail["artifacts"][number] | null
   >(null);
@@ -82,8 +120,71 @@ export default function MaterialBatchesPage() {
     return () => {
       requestEpoch.current += 1;
       previewEpoch.current += 1;
+      candidateEpoch.current += 1;
     };
   }, [loadBatches]);
+
+  function candidateSourceBindingsTemplate() {
+    const component = selected?.components.find(
+      (item) => item.component_id === candidateComponentId,
+    );
+    const artifacts =
+      selected?.artifacts.filter(
+        (artifact) =>
+          component?.artifact_ids.includes(artifact.id) &&
+          artifact.status === "uploaded" &&
+          artifact.parse_status === "parsed" &&
+          artifact.sha256 &&
+          artifact.parser_version,
+      ) ?? [];
+    return JSON.stringify(
+      artifacts.map((artifact) => ({
+        artifact_id: artifact.id,
+        artifact_sha256: artifact.sha256,
+        parser_version: artifact.parser_version,
+        source_locations: [],
+      })),
+      null,
+      2,
+    );
+  }
+
+  function clearCandidateWorkspace() {
+    candidateEpoch.current += 1;
+    setCandidateComponentId(null);
+    setCandidateList(null);
+    setCandidateError(null);
+    setCandidateNotice(null);
+    setCandidateEditorOpen(false);
+    setCandidateRowsText("");
+    setCandidateBindingsText("");
+    setCandidatePurpose("");
+    setCandidateRetention("");
+    setCandidatePersistConfirmed(false);
+    setCandidateWriteUnknown(false);
+    setCandidatePlaintext(null);
+    setCandidateContentOpen(false);
+    setCandidateContentLoading(false);
+  }
+
+  function clearCandidateEditor() {
+    candidateEpoch.current += 1;
+    setCandidateEditorOpen(false);
+    setCandidateRowsText("");
+    setCandidateBindingsText("");
+    setCandidatePurpose("");
+    setCandidateRetention("");
+    setCandidatePersistConfirmed(false);
+    setCandidateWriteUnknown(false);
+    setCandidateSaving(false);
+  }
+
+  function clearCandidateContent() {
+    candidateEpoch.current += 1;
+    setCandidatePlaintext(null);
+    setCandidateContentOpen(false);
+    setCandidateContentLoading(false);
+  }
 
   function clearPreview() {
     previewEpoch.current += 1;
@@ -97,6 +198,7 @@ export default function MaterialBatchesPage() {
   async function openBatch(batchId: string) {
     const epoch = ++requestEpoch.current;
     clearPreview();
+    clearCandidateWorkspace();
     setSelected(null);
     setLoadingDetail(true);
     setError(null);
@@ -147,6 +249,180 @@ export default function MaterialBatchesPage() {
       }
     } finally {
       if (epoch === previewEpoch.current) setPreviewLoading(false);
+    }
+  }
+
+  async function loadCandidates(componentId: string): Promise<boolean> {
+    if (!selected) return false;
+    const epoch = ++candidateEpoch.current;
+    setCandidateComponentId(componentId);
+    setCandidateList(null);
+    setCandidateError(null);
+    setCandidateNotice(null);
+    setCandidateLoading(true);
+    let loaded = false;
+    try {
+      const result = await listMaterialCandidates(selected.id, componentId);
+      if (epoch === candidateEpoch.current) {
+        setCandidateList(result);
+        loaded = true;
+      }
+    } catch {
+      if (epoch === candidateEpoch.current)
+        setCandidateError(
+          zh ? "无法加载候选元数据。" : "Could not load candidate metadata.",
+        );
+    } finally {
+      if (epoch === candidateEpoch.current) setCandidateLoading(false);
+    }
+    return loaded && epoch === candidateEpoch.current;
+  }
+
+  async function saveCandidate() {
+    if (
+      !selected ||
+      !candidateComponentId ||
+      !candidatePersistConfirmed ||
+      candidateSaving ||
+      candidateWriteUnknown
+    )
+      return;
+    const epoch = ++candidateEpoch.current;
+    setCandidateSaving(true);
+    setCandidateError(null);
+    setCandidateNotice(null);
+    try {
+      const rows = JSON.parse(candidateRowsText) as unknown[];
+      const sourceBindings = JSON.parse(candidateBindingsText) as unknown[];
+      if (
+        !Array.isArray(rows) ||
+        !rows.length ||
+        !Array.isArray(sourceBindings) ||
+        !sourceBindings.length
+      )
+        throw new Error("invalid-form");
+      const previous = candidateList?.[candidateKind] ?? [];
+      const latest = previous.at(-1);
+      const payload: MaterialCandidateCreate = {
+        candidate_kind: candidateKind,
+        persist_content: true,
+        authorization_basis: candidateAuthorization,
+        purpose: candidatePurpose.trim(),
+        sensitivity: candidateSensitivity,
+        retention_until: candidateRetention,
+        expected_previous_revision: latest?.revision ?? 0,
+        source_bindings:
+          sourceBindings as MaterialCandidateCreate["source_bindings"],
+        ...(candidateKind === "input"
+          ? {
+              input_rows: rows as NonNullable<
+                MaterialCandidateCreate["input_rows"]
+              >,
+            }
+          : {
+              input_revision_id: candidateList?.input.at(-1)?.revision_id,
+              input_revision_hash: candidateList?.input.at(-1)?.content_sha256,
+              reference_rows: rows as NonNullable<
+                MaterialCandidateCreate["reference_rows"]
+              >,
+            }),
+      };
+      await createMaterialCandidate(selected.id, candidateComponentId, payload);
+      if (epoch !== candidateEpoch.current) return;
+      clearCandidateEditor();
+      await loadCandidates(candidateComponentId);
+      setCandidateNotice(
+        zh
+          ? "候选已保存；规则检查结果仍待人工审核。"
+          : "Candidate saved; rule check passed / pending review.",
+      );
+    } catch (error) {
+      if (epoch !== candidateEpoch.current) return;
+      if (error instanceof MaterialCandidateWriteUnknown) {
+        setCandidateWriteUnknown(true);
+        try {
+          const receipt = await getMaterialCandidateOperation(
+            error.operationId,
+          );
+          if (epoch === candidateEpoch.current) {
+            const componentId = candidateComponentId;
+            const notice =
+              (zh
+                ? "已通过原操作 ID 找到回执："
+                : "Receipt found for the original operation ID: ") +
+              receipt.operation_id;
+            clearCandidateEditor();
+            if (await loadCandidates(componentId)) setCandidateNotice(notice);
+          }
+        } catch {
+          if (epoch === candidateEpoch.current)
+            setCandidateError(
+              zh
+                ? "写入结果未知。已仅查询原操作 ID；请勿重试。"
+                : "Write outcome unknown. Only the original operation ID was checked; do not retry.",
+            );
+        }
+      } else {
+        setCandidateError(
+          error instanceof Error && error.message === "invalid-form"
+            ? zh
+              ? "请提供有效的行 JSON 和来源绑定 JSON。"
+              : "Enter valid row JSON and source-binding JSON."
+            : zh
+              ? "候选未能确认保存；正文已清除。"
+              : "Candidate could not be confirmed; plaintext was cleared.",
+        );
+      }
+      setCandidateRowsText("");
+      setCandidateBindingsText("");
+    } finally {
+      if (epoch === candidateEpoch.current) setCandidateSaving(false);
+    }
+  }
+
+  async function openCandidateContent(candidate: MaterialCandidateMetadata) {
+    if (candidateContentLoading) return;
+    const epoch = ++candidateEpoch.current;
+    const operationId = crypto.randomUUID();
+    setCandidateContentLoading(true);
+    setCandidateContentOpen(true);
+    setCandidatePlaintext(null);
+    setCandidateError(null);
+    try {
+      const content = await getMaterialCandidateContent(
+        candidate.revision_id,
+        operationId,
+      );
+      if (epoch === candidateEpoch.current) setCandidatePlaintext(content);
+      else {
+        content.rows.forEach((row) => {
+          if ("input" in row) row.input = "";
+          if ("expected" in row) row.expected = "";
+          row.source_ref = "";
+        });
+        content.source_locator_manifest.bindings.length = 0;
+      }
+    } catch {
+      if (epoch !== candidateEpoch.current) return;
+      try {
+        const receipt = await getMaterialCandidateOperation(operationId);
+        if (epoch === candidateEpoch.current)
+          setCandidateNotice(
+            (zh
+              ? "正文访问已消耗；仅找到元数据回执："
+              : "Content access was consumed; metadata-only receipt found: ") +
+              receipt.operation_id,
+          );
+      } catch {
+        if (epoch === candidateEpoch.current)
+          setCandidateError(
+            zh
+              ? "正文访问结果未知；仅查询了原操作 ID，正文不会重放。"
+              : "Content-open outcome unknown; only the original operation ID was checked. Plaintext will not be replayed.",
+          );
+      }
+    } finally {
+      if (epoch === candidateEpoch.current) setCandidateContentLoading(false);
     }
   }
 
@@ -304,6 +580,9 @@ export default function MaterialBatchesPage() {
                       <th className="px-3 py-2 font-medium">
                         {zh ? "附件数" : "Attachments"}
                       </th>
+                      <th className="px-3 py-2 font-medium">
+                        {zh ? "候选" : "Candidates"}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
@@ -321,11 +600,391 @@ export default function MaterialBatchesPage() {
                         <td className="px-3 py-3">
                           {component.artifact_ids.length}
                         </td>
+                        <td className="px-3 py-3">
+                          <button
+                            className="hover:bg-muted rounded border px-2.5 py-1.5 text-sm"
+                            onClick={() =>
+                              void loadCandidates(component.component_id)
+                            }
+                            type="button"
+                          >
+                            {zh ? "加载候选" : "Load candidates"}
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
+
+              {candidateComponentId && (
+                <section
+                  aria-labelledby="candidate-workspace-heading"
+                  className="space-y-4 rounded border p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3
+                        id="candidate-workspace-heading"
+                        className="font-semibold"
+                      >
+                        {zh ? "候选与规则质量" : "Candidates and rule quality"}
+                      </h3>
+                      <p className="text-muted-foreground mt-1 text-sm">
+                        {zh
+                          ? "规则检查不是批准，也不代表评测 PASS。参考候选可以缺省。"
+                          : "Rule checks are not approval and never imply evaluation PASS. A reference candidate may be absent."}
+                      </p>
+                    </div>
+                    <button
+                      className="hover:bg-muted rounded border px-3 py-1.5 text-sm"
+                      onClick={() => {
+                        clearCandidateEditor();
+                        clearCandidateContent();
+                        setCandidateComponentId(null);
+                        setCandidateList(null);
+                        setCandidateNotice(null);
+                        setCandidateError(null);
+                      }}
+                      type="button"
+                    >
+                      {zh
+                        ? "关闭候选面板并清除正文"
+                        : "Close candidate panel and clear plaintext"}
+                    </button>
+                  </div>
+                  {candidateLoading && (
+                    <p role="status" className="text-muted-foreground text-sm">
+                      {zh
+                        ? "正在加载候选元数据…"
+                        : "Loading candidate metadata…"}
+                    </p>
+                  )}
+                  {candidateError && (
+                    <p role="alert" className="text-destructive text-sm">
+                      {candidateError}
+                    </p>
+                  )}
+                  {candidateNotice && (
+                    <p role="status" className="text-sm">
+                      {candidateNotice}
+                    </p>
+                  )}
+                  {candidateList &&
+                    (["input", "reference"] as const).map((kind) => {
+                      const items = candidateList[kind];
+                      const title =
+                        kind === "input"
+                          ? zh
+                            ? "输入修订"
+                            : "Input revisions"
+                          : zh
+                            ? "参考答案修订"
+                            : "Reference revisions";
+                      return (
+                        <section
+                          key={kind}
+                          aria-label={title}
+                          className="space-y-2 border-t pt-3"
+                        >
+                          <h4 className="font-medium">{title}</h4>
+                          {items.length === 0 ? (
+                            <p className="text-muted-foreground text-sm">
+                              {kind === "reference"
+                                ? zh
+                                  ? "暂无参考候选（可选）；这不表示评测 PASS。"
+                                  : "No reference candidate (optional); this does not mean evaluation PASS."
+                                : zh
+                                  ? "暂无输入候选。"
+                                  : "No input candidate yet."}
+                            </p>
+                          ) : (
+                            items.map((item) => (
+                              <article
+                                key={item.revision_id}
+                                className="flex flex-wrap items-start justify-between gap-3 rounded border p-3 text-sm"
+                              >
+                                <div className="space-y-1">
+                                  <p className="font-medium">
+                                    {kind === "input"
+                                      ? zh
+                                        ? "输入"
+                                        : "Input"
+                                      : zh
+                                        ? "参考答案"
+                                        : "Reference answer"}{" "}
+                                    · r{item.revision}
+                                  </p>
+                                  <p className="text-muted-foreground">
+                                    {zh ? "来源清单" : "Source manifest"}:{" "}
+                                    <code>{item.source_manifest_sha256}</code>
+                                  </p>
+                                  <p>
+                                    {item.quality.status === "pass"
+                                      ? zh
+                                        ? "规则检查通过 / 待审核"
+                                        : "Rule check passed / pending review"
+                                      : item.quality.status === "warning"
+                                        ? zh
+                                          ? "规则检查有警告 / 待审核"
+                                          : "Rule check warning / pending review"
+                                        : zh
+                                          ? "规则检查受阻 / 待审核"
+                                          : "Rule check blocked / pending review"}
+                                  </p>
+                                  {item.quality.issues.length > 0 && (
+                                    <p className="text-muted-foreground">
+                                      {zh ? "问题代码" : "Issue codes"}:{" "}
+                                      {item.quality.issues
+                                        .map((issue) => issue.code)
+                                        .join(", ")}
+                                    </p>
+                                  )}
+                                  {item.linked_input_revision_id && (
+                                    <p>
+                                      {zh
+                                        ? "关联输入修订"
+                                        : "Linked input revision"}
+                                      : r
+                                      {candidateList.input.find(
+                                        (input) =>
+                                          input.revision_id ===
+                                          item.linked_input_revision_id,
+                                      )?.revision ?? "—"}
+                                    </p>
+                                  )}
+                                </div>
+                                <button
+                                  className="hover:bg-muted rounded border px-2.5 py-1.5"
+                                  onClick={() =>
+                                    void openCandidateContent(item)
+                                  }
+                                  type="button"
+                                  disabled={candidateContentLoading}
+                                >
+                                  {zh ? "一次性打开正文" : "Open content once"}
+                                </button>
+                              </article>
+                            ))
+                          )}
+                        </section>
+                      );
+                    })}
+                  {candidateList && (
+                    <div className="flex flex-wrap gap-2 border-t pt-3">
+                      <button
+                        className="bg-primary text-primary-foreground rounded px-3 py-2 text-sm"
+                        onClick={() => {
+                          setCandidateKind("input");
+                          setCandidateRowsText(
+                            '[{"sample_id":"sample-1","input":"","source_ref":""}]',
+                          );
+                          setCandidateBindingsText(
+                            candidateSourceBindingsTemplate(),
+                          );
+                          setCandidatePurpose("");
+                          setCandidateRetention("");
+                          setCandidatePersistConfirmed(false);
+                          setCandidateError(null);
+                          setCandidateEditorOpen(true);
+                        }}
+                        type="button"
+                      >
+                        {zh ? "新建输入候选" : "Create input candidate"}
+                      </button>
+                      <button
+                        className="rounded border px-3 py-2 text-sm"
+                        disabled={candidateList.input.length === 0}
+                        onClick={() => {
+                          setCandidateKind("reference");
+                          setCandidateRowsText(
+                            '[{"sample_id":"sample-1","expected":"","source_ref":""}]',
+                          );
+                          setCandidateBindingsText(
+                            candidateSourceBindingsTemplate(),
+                          );
+                          setCandidatePurpose("");
+                          setCandidateRetention("");
+                          setCandidatePersistConfirmed(false);
+                          setCandidateError(null);
+                          setCandidateEditorOpen(true);
+                        }}
+                        type="button"
+                      >
+                        {zh ? "新建参考候选" : "Create reference candidate"}
+                      </button>
+                    </div>
+                  )}
+                  {candidateEditorOpen && (
+                    <div
+                      role="region"
+                      className="space-y-3 rounded border p-3"
+                      aria-label={zh ? "候选编辑器" : "Candidate editor"}
+                    >
+                      <h4 className="font-medium">
+                        {zh
+                          ? "生成/编辑并保存候选"
+                          : "Create/edit and save candidate"}{" "}
+                        · {candidateKind}
+                      </h4>
+                      <p className="text-muted-foreground text-sm">
+                        {zh
+                          ? "输入正文和来源绑定仅在本面板暂存。已解析附件的 SHA-256 与解析器版本会预填；请补充真实 source_locations locator。关闭面板或切批次会清除。"
+                          : "Rows and source bindings are held only in this panel. SHA-256 and parser version are prefilled for parsed attachments; supply actual source_locations locators. Closing or switching batches clears them."}
+                      </p>
+                      <label className="block space-y-1 text-sm">
+                        <span>{zh ? "行数据 JSON" : "Rows JSON"}</span>
+                        <textarea
+                          className="bg-background min-h-32 w-full rounded border p-2 font-mono text-xs"
+                          value={candidateRowsText}
+                          onChange={(event) =>
+                            setCandidateRowsText(event.target.value)
+                          }
+                        />
+                      </label>
+                      <label className="block space-y-1 text-sm">
+                        <span>
+                          {zh
+                            ? "来源绑定 JSON（至少一个已解析来源）"
+                            : "Source bindings JSON (at least one parsed source)"}
+                        </span>
+                        <textarea
+                          className="bg-background min-h-28 w-full rounded border p-2 font-mono text-xs"
+                          placeholder={
+                            '[{"artifact_id":"…","artifact_sha256":"…","parser_version":"…","source_locations":[{"page":1}]}]'
+                          }
+                          value={candidateBindingsText}
+                          onChange={(event) =>
+                            setCandidateBindingsText(event.target.value)
+                          }
+                        />
+                      </label>
+                      <div className="grid gap-3 md:grid-cols-2">
+                        <label className="space-y-1 text-sm">
+                          <span>{zh ? "用途" : "Purpose"}</span>
+                          <input
+                            className="bg-background w-full rounded border p-2"
+                            value={candidatePurpose}
+                            onChange={(event) =>
+                              setCandidatePurpose(event.target.value)
+                            }
+                          />
+                        </label>
+                        <label className="space-y-1 text-sm">
+                          <span>
+                            {zh
+                              ? "保留至（ISO 日期时间）"
+                              : "Retain until (ISO date/time)"}
+                          </span>
+                          <input
+                            className="bg-background w-full rounded border p-2"
+                            placeholder="2027-01-01T00:00:00Z"
+                            value={candidateRetention}
+                            onChange={(event) =>
+                              setCandidateRetention(event.target.value)
+                            }
+                          />
+                        </label>
+                        <label className="space-y-1 text-sm">
+                          <span>{zh ? "授权依据" : "Authorization basis"}</span>
+                          <select
+                            className="bg-background w-full rounded border p-2"
+                            value={candidateAuthorization}
+                            onChange={(event) =>
+                              setCandidateAuthorization(
+                                event.target
+                                  .value as MaterialCandidateCreate["authorization_basis"],
+                              )
+                            }
+                          >
+                            {[
+                              "user_provided",
+                              "public_domain",
+                              "license",
+                              "contract",
+                              "explicit_consent",
+                            ].map((value) => (
+                              <option key={value}>{value}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="space-y-1 text-sm">
+                          <span>{zh ? "敏感级别" : "Sensitivity"}</span>
+                          <select
+                            className="bg-background w-full rounded border p-2"
+                            value={candidateSensitivity}
+                            onChange={(event) =>
+                              setCandidateSensitivity(
+                                event.target
+                                  .value as MaterialCandidateCreate["sensitivity"],
+                              )
+                            }
+                          >
+                            {[
+                              "public",
+                              "internal",
+                              "confidential",
+                              "restricted",
+                            ].map((value) => (
+                              <option key={value}>{value}</option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                      {candidateKind === "reference" && (
+                        <p className="text-muted-foreground text-sm">
+                          {zh
+                            ? "参考候选将绑定最新输入修订及内容哈希。"
+                            : "The reference candidate will be bound to the latest input revision and content hash."}
+                        </p>
+                      )}
+                      <label className="flex items-start gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={candidatePersistConfirmed}
+                          onChange={(event) =>
+                            setCandidatePersistConfirmed(event.target.checked)
+                          }
+                        />
+                        <span>
+                          {zh
+                            ? "我确认将此候选正文持久化为新修订。"
+                            : "I explicitly confirm persisting this candidate content as a new revision."}
+                        </span>
+                      </label>
+                      <div className="flex gap-2">
+                        <button
+                          className="bg-primary text-primary-foreground rounded px-3 py-2 text-sm disabled:opacity-50"
+                          disabled={
+                            !candidatePersistConfirmed ||
+                            candidateSaving ||
+                            candidateWriteUnknown ||
+                            !candidatePurpose.trim() ||
+                            !candidateRetention.trim()
+                          }
+                          onClick={() => void saveCandidate()}
+                          type="button"
+                        >
+                          {candidateSaving
+                            ? zh
+                              ? "保存中…"
+                              : "Saving…"
+                            : zh
+                              ? "确认并保存候选"
+                              : "Confirm and save candidate"}
+                        </button>
+                        <button
+                          className="rounded border px-3 py-2 text-sm"
+                          onClick={clearCandidateEditor}
+                          type="button"
+                        >
+                          {zh ? "取消并清除正文" : "Cancel and clear plaintext"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
 
               <div className="overflow-x-auto border-y">
                 <table className="w-full min-w-[900px] text-left text-sm">
@@ -417,6 +1076,117 @@ export default function MaterialBatchesPage() {
           )}
         </main>
       </WorkspaceBody>
+      <Dialog
+        open={candidateContentOpen}
+        onOpenChange={(open) => {
+          if (!open) clearCandidateContent();
+        }}
+      >
+        <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>
+              {zh
+                ? "候选正文（一次性打开）"
+                : "Candidate plaintext (one-shot open)"}
+            </DialogTitle>
+            <DialogDescription>
+              {zh
+                ? "正文不会从元数据回执恢复。关闭此窗口、切换批次或卸载页面都会清除正文。"
+                : "Plaintext is never recovered from metadata receipts. Closing this dialog, switching batches, or unmounting clears it."}
+            </DialogDescription>
+          </DialogHeader>
+          {candidateContentLoading && (
+            <p role="status">
+              {zh
+                ? "正在一次性读取候选正文…"
+                : "Opening candidate content once…"}
+            </p>
+          )}
+          {candidatePlaintext && (
+            <div className="space-y-4">
+              <section
+                aria-label={zh ? "输入修订正文" : "Input revision content"}
+              >
+                <h4 className="font-medium">
+                  {zh ? "输入正文" : "Input content"}
+                </h4>
+                {candidatePlaintext.candidate_kind === "input" ? (
+                  candidatePlaintext.rows.map((row) => (
+                    <article className="border-t py-2" key={row.sample_id}>
+                      <p className="text-muted-foreground text-xs">
+                        {row.sample_id} · {row.source_ref}
+                      </p>
+                      <pre className="break-words whitespace-pre-wrap">
+                        {"input" in row ? row.input : ""}
+                      </pre>
+                    </article>
+                  ))
+                ) : (
+                  <p className="text-muted-foreground text-sm">
+                    {zh
+                      ? "此修订无输入正文。"
+                      : "No input rows in this revision."}
+                  </p>
+                )}
+              </section>
+              <section
+                aria-label={
+                  zh ? "参考答案修订正文" : "Reference revision content"
+                }
+              >
+                <h4 className="font-medium">
+                  {zh ? "参考答案正文" : "Reference content"}
+                </h4>
+                {candidatePlaintext.candidate_kind === "reference" ? (
+                  candidatePlaintext.rows.map((row) => (
+                    <article className="border-t py-2" key={row.sample_id}>
+                      <p className="text-muted-foreground text-xs">
+                        {row.sample_id} · {row.source_ref}
+                      </p>
+                      <pre className="break-words whitespace-pre-wrap">
+                        {"expected" in row ? row.expected : ""}
+                      </pre>
+                    </article>
+                  ))
+                ) : (
+                  <p className="text-muted-foreground text-sm">
+                    {zh
+                      ? "此修订无参考正文。"
+                      : "No reference rows in this revision."}
+                  </p>
+                )}
+              </section>
+              <section aria-label={zh ? "来源 locator" : "Source locators"}>
+                <h4 className="font-medium">
+                  {zh ? "来源与 locator" : "Sources and locators"}
+                </h4>
+                {candidatePlaintext.source_locator_manifest.bindings.map(
+                  (binding) => (
+                    <div
+                      className="border-t py-2 text-xs"
+                      key={binding.artifact_id}
+                    >
+                      <p>{binding.artifact_id}</p>
+                      <pre className="whitespace-pre-wrap">
+                        {JSON.stringify(binding.source_locations, null, 2)}
+                      </pre>
+                    </div>
+                  ),
+                )}
+              </section>
+            </div>
+          )}
+          <DialogFooter>
+            <button
+              className="rounded border px-3 py-2 text-sm"
+              onClick={clearCandidateContent}
+              type="button"
+            >
+              {zh ? "关闭并清除正文" : "Close and clear content"}
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog
         open={previewArtifact !== null}
         onOpenChange={(open) => {

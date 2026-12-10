@@ -28,11 +28,15 @@ export type MaterialBatchDetail = MaterialBatchSummary & {
     sensitivity: string;
     retention_until: string;
     status: string;
+    sha256: string | null;
     size_bytes: number | null;
     created_at: string;
     uploaded_at: string | null;
     parse_status: string;
+    parser_version: string | null;
+    parse_result_hash: string | null;
     parse_block_count: number | null;
+    parse_reason: string | null;
     parsed_at: string | null;
   }[];
 };
@@ -55,6 +59,100 @@ export type MaterialPreviewReceipt = {
   reason: string | null;
   created_at: string;
 };
+
+export type MaterialCandidateKind = "input" | "reference";
+export type MaterialCandidateRow = {
+  sample_id: string;
+  source_ref: string;
+} & ({ input: string; slice_tag?: string } | { expected: string });
+
+export type MaterialCandidateSourceBinding = {
+  artifact_id: string;
+  artifact_sha256: string;
+  parser_version: string;
+  source_locations: Record<string, string | number>[];
+};
+
+export type MaterialCandidateCreate = {
+  candidate_kind: MaterialCandidateKind;
+  persist_content: true;
+  authorization_basis:
+    | "user_provided"
+    | "public_domain"
+    | "license"
+    | "contract"
+    | "explicit_consent";
+  purpose: string;
+  sensitivity: "public" | "internal" | "confidential" | "restricted";
+  retention_until: string;
+  expected_previous_revision: number;
+  source_bindings: MaterialCandidateSourceBinding[];
+  input_revision_id?: string | null;
+  input_revision_hash?: string | null;
+  input_rows?: (MaterialCandidateRow & { input: string })[];
+  reference_rows?: (MaterialCandidateRow & { expected: string })[];
+};
+
+export type MaterialCandidateQuality = {
+  status: "pass" | "warning" | "blocked";
+  rules_version: string;
+  report_sha256: string;
+  issues: { code: string; sample_id?: string | null }[];
+};
+
+/** Safe metadata projection. Plaintext rows are intentionally not part of this DTO. */
+export type MaterialCandidateMetadata = {
+  revision_id: string;
+  batch_id: string;
+  component_id: string;
+  candidate_kind: MaterialCandidateKind;
+  revision: number;
+  operation_id: string;
+  content_sha256: string;
+  size_bytes?: number;
+  source_manifest_version: number;
+  source_manifest_sha256: string;
+  authorization_basis: MaterialCandidateCreate["authorization_basis"];
+  purpose: string;
+  sensitivity: MaterialCandidateCreate["sensitivity"];
+  retention_until: string;
+  created_at: string;
+  linked_input_revision_id: string | null;
+  linked_input_hash: string | null;
+  quality: MaterialCandidateQuality;
+};
+
+export type MaterialCandidateList = {
+  input: MaterialCandidateMetadata[];
+  reference: MaterialCandidateMetadata[];
+};
+
+/** One-shot plaintext response, separate from metadata/list and receipts. */
+export type MaterialCandidateContent = {
+  operation_id: string;
+  schema: "material-candidate.v1";
+  candidate_kind: MaterialCandidateKind;
+  rows: MaterialCandidateRow[];
+  source_locator_manifest: {
+    version: number;
+    bindings: MaterialCandidateSourceBinding[];
+  };
+};
+
+export type MaterialCandidateOperationReceipt = {
+  operation_id: string;
+  operation_kind: "candidate_create" | "content_open";
+  candidate_revision_id: string;
+  content_sha256: string;
+  created_at: string;
+};
+
+export class MaterialCandidateWriteUnknown extends Error {
+  constructor(readonly operationId: string) {
+    super("Candidate write outcome is unknown");
+    this.name = "MaterialCandidateWriteUnknown";
+  }
+}
 
 export function listMaterialBatches() {
   return evaluationApi<{ batches: MaterialBatchSummary[] }>(
@@ -90,6 +188,56 @@ export function previewMaterialAttachment(
 export function getMaterialPreviewReceipt(operationId: string) {
   return evaluationApi<MaterialPreviewReceipt>(
     `evaluation/material-batches/previews/${encodeURIComponent(operationId)}`,
+    undefined,
+    "GET",
+    16384,
+  );
+}
+
+export function listMaterialCandidates(batchId: string, componentId: string) {
+  return evaluationApi<MaterialCandidateList>(
+    `evaluation/material-batches/${encodeURIComponent(batchId)}/components/${encodeURIComponent(componentId)}/candidates`,
+    undefined,
+    "GET",
+    262144,
+  );
+}
+
+export async function createMaterialCandidate(
+  batchId: string,
+  componentId: string,
+  candidate: MaterialCandidateCreate,
+) {
+  const operationId = crypto.randomUUID();
+  try {
+    return await evaluationApi<MaterialCandidateMetadata>(
+      `evaluation/material-batches/${encodeURIComponent(batchId)}/components/${encodeURIComponent(componentId)}/candidates`,
+      { ...candidate, operation_id: operationId },
+      "POST",
+      12 * 1024 * 1024,
+    );
+  } catch {
+    // The POST may have committed. Expose only its ID for exact-ID GET reconciliation;
+    // never retain or replay the candidate body here.
+    throw new MaterialCandidateWriteUnknown(operationId);
+  }
+}
+
+export function getMaterialCandidateContent(
+  revisionId: string,
+  operationId: string,
+) {
+  return evaluationApi<MaterialCandidateContent>(
+    `evaluation/material-candidates/${encodeURIComponent(revisionId)}/content`,
+    { operation_id: operationId, open_content: true },
+    "POST",
+    12 * 1024 * 1024,
+  );
+}
+
+export function getMaterialCandidateOperation(operationId: string) {
+  return evaluationApi<MaterialCandidateOperationReceipt>(
+    `evaluation/material-candidates/operations/${encodeURIComponent(operationId)}`,
     undefined,
     "GET",
     16384,
