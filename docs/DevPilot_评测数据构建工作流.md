@@ -1,8 +1,8 @@
 # DevPilot 评测数据构建与执行工作流
 
-> **DAT-03 当前实现补充（2026-11-21）**：工作区源码已实现 owner-scoped 批次/清单元数据、PostgreSQL migration、单附件受控上传、有界确定性解析及显式同意的一次性预览 POST。TXT/Markdown 按行，JSON/JSONL 按文档或记录，CSV 按行，DOCX 按段落/表行，XLSX 按工作表/行/单元格范围，PDF 按页/文本块；损坏、加密、超限或无可选文本时整体阻断且不返回部分结果；JPEG/PNG/WEBP 因 OCR 未配置明确阻断。解析文本不持久化；仅保存 parser 版本、状态、结果 hash、块数、安全原因和无正文 receipt，组件状态仅汇总为 `parsed/blocked`。预览重验附件 SHA-256、字节数、owner、上传状态和 retention，明文仅按一次请求返回且 `private, no-store`。批次 UI、候选生成、审核和归档仍未实现；本轮完整 Linux/PostgreSQL 门禁完成前不代表验收或部署。
+> **DAT-03 当前候选实现补充（2026-12-10；隔离分支 `codex/dat03-candidate-flow-design`，未合并/部署）**：既有批次/附件/确定性解析/一次性无正文回执仍按本合同运行。候选分支增加 `eval_0032..0033`、AES-GCM candidate payload/source-locator manifest、独立输入/reference revisions、确定性质量报告、owner-scoped repository/API 与批次候选工作台；未知写入以原 UUID GET-only 对账。Task 1–6 有局部实现与定向回归，但完整后端门禁未通过：Windows/Python 3.12 全量 `13,705 passed / 183 failed / 40 errors / 151 skipped / 11 deselected / 7 subtests`；Blocking IO `68 passed / 4 failed`。Windows/POSIX chmod/fsync 和缺少 `lark-cli` 的失败已识别，其余全量失败未逐项完成归因。PostgreSQL parity 因无隔离 DSN 未运行。前端 Rstest `1,499 passed`、check/format 通过；材料批次 E2E `3 passed`。这些分支局部验证不构成端到端验收。DAT-03B 审核/单项目归档/显式冻结仍未实现且待 DAT-02 reference revision/hash/approval 合同门槛；DAT-03C provider 未授权。精确 SHA/Actions/push/merge/deployment 状态见[交付状态](DevPilot_Delivery_Status.md)。
 
-> 目标合同，分阶段实现。本文明确材料批次、多组件候选、项目归档、人工审核、测试调用与结果评估的关系。已部署 DAT-01 手工 JSON/JSONL 导入要求 expected 非空；未提交/未部署的 DAT-02 候选允许 reference 缺省并可进入授权执行。DAT-03 当前工作区已实现批次/清单元数据、owner-scoped API 和单附件受控上传；确定性解析、多组件候选、归档审核仍未实现。EVID-02 的原生响应 artifact 也仅在未签核候选中，当前 UI 不能浏览。交付事实见[交付状态](DevPilot_Delivery_Status.md)。
+> 目标合同，分阶段实现。本段其余内容定义目标行为，不因隔离候选实现存在而成为已交付：项目外候选 → 显式单项目映射 → 人工审核/冻结 → 计划选择组件数据版本 → 受控调用与评估。当前源码/候选/验证/合并/部署事实以[交付状态](DevPilot_Delivery_Status.md)和[实现进度](DevPilot_实现进度与下一步.md)为准。
 
 ## 产品流程
 

@@ -269,23 +269,23 @@ Commit: `feat(dat03): expose owner-scoped candidate APIs`
 **Files:**
 - Modify: `frontend/src/core/evaluation/material-batches.ts`
 - Modify: `frontend/src/app/workspace/material-batches/page.tsx`
-- Create: `tests/unit/core/evaluation/material-batches.test.ts`
+- Create: `frontend/tests/unit/core/evaluation/material-batches.test.ts`
 - Modify: `frontend/tests/e2e/material-batches.spec.ts`
 
-- [ ] **Step 1: 写 API/DOM 红测**：候选 GET 只呈现 metadata；POST 明确 operation UUID；质量 `pass` 标签显示“规则检查通过/待审核”而非“已批准”；reference 可缺省且不会显示为 PASS；切批次/关闭候选详情清除 input/expected；unknown POST 只 GET 原 receipt 不重放。
-- [ ] **Step 2: 运行指定测试**
+- [x] **Step 1: 写 API/DOM 红测**：候选 GET 只呈现 metadata；POST 明确 operation UUID；质量 `pass` 标签显示“规则检查通过/待审核”而非“已批准”；reference 可缺省且不会显示为 PASS；切批次/关闭候选详情清除 input/expected；unknown POST 只 GET 原 receipt 不重放。
+- [x] **Step 2: 运行指定测试**
 
-Run: `python scripts/pnpm.py test -- --run tests/unit/core/evaluation/material-batches.test.ts`
+Run: `python scripts/pnpm.py test tests/unit/core/evaluation/material-batches.test.ts`
 Expected: FAIL，候选客户端方法与交互尚不存在。
 
-- [ ] **Step 3: 实现 TypeScript DTO/client**：metadata DTO 与一次性 plaintext DTO 分开；operation UUID 使用 `crypto.randomUUID()`；API 失败不缓存请求 body 或候选正文。
-- [ ] **Step 4: 实现页面状态**：按组件展示候选 revision、输入/reference 分区、来源 locator、质量问题代码和待人工状态；明确“生成/编辑并保存候选”确认；关闭面板、切换批次和卸载时清理正文状态。
-- [ ] **Step 5: 前端定向与现有 E2E**
+- [x] **Step 3: 实现 TypeScript DTO/client**：metadata DTO 与一次性 plaintext DTO 分开；operation UUID 使用 `crypto.randomUUID()`；API 失败不缓存请求 body 或候选正文。
+- [x] **Step 4: 实现页面状态**：按组件展示候选 revision、输入/reference 分区、来源 locator、质量问题代码和待人工状态；明确“生成/编辑并保存候选”确认；关闭面板、切换批次和卸载时清理正文状态。
+- [x] **Step 5: 前端定向与现有 E2E**
 
-Run: `python scripts/pnpm.py check; python scripts/pnpm.py test -- --run tests/unit/core/evaluation/material-batches.test.ts; python scripts/pnpm.py test:e2e -- --grep "material batches"`
-Expected: typecheck、候选 API 单测与材料批次浏览器回归通过；记录浏览器依赖/环境 skip 原因，不扩大超时/不降低断言。
+Run: `python scripts/pnpm.py check; python scripts/pnpm.py test tests/unit/core/evaluation/material-batches.test.ts; python scripts/pnpm.py test:e2e --grep "material batches"`
+Expected: typecheck、候选 API 单测与材料批次浏览器回归通过；在 Windows 若 Playwright webServer 的 POSIX executable launcher 失败，使用 `PLAYWRIGHT_SKIP_WEB_SERVER=1` 并通过 `python scripts/pnpm.py dev` 启动精确本地前端进程，运行结束按 exec session 停止并确认 3000 端口 free；不得忽略失败或弱化断言。最终 `python scripts/pnpm.py test` 全量 Rstest **1,499 passed / 0 failed / 0 skipped**，定向候选 API **5 passed**，材料批次 E2E **3 passed**（含未知 POST stale epoch 和 receipt 重试两个用例），`check` 和 Prettier 格式门禁通过。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 Commit: `feat(dat03): add candidate construction workspace`
 
@@ -299,10 +299,10 @@ Commit: `feat(dat03): add candidate construction workspace`
 - Modify: `docs/DevPilot_实现进度与下一步.md`
 - Modify: `docs/DevPilot_Delivery_Status.md`
 
-- [ ] **Step 1: 核对文档 owner 与当前实现**：将 DAT-03A 候选版本、加密存储、来源追踪、质量报告与 API 映射到实际源码/tests 路径；明确 DAT-03B 人工审核/项目归档/冻结仍待 DAT-02 合同和单独计划，DAT-03C provider 建议仍未授权。
-- [ ] **Step 2: 更新领域合同摘要**：只改候选构建与状态相关段落，不重写 DAT-02 的 reference hash/approval 语义；链接本设计规格，保持目标合同与交付状态分开。
-- [ ] **Step 3: 更新进度/交付状态**：报告逐项精确验证范围、是否推送、精确 SHA Actions 终态；没有完成的 full Linux/PostgreSQL/Actions/merge/deployment/user acceptance 明确标未完成。
-- [ ] **Step 4: 运行文档门禁**
+- [x] **Step 1: 核对文档 owner 与当前实现**：将 DAT-03A 候选版本、加密存储、来源追踪、质量报告与 API 映射到实际源码/tests 路径；明确 DAT-03B 人工审核/项目归档/冻结仍待 DAT-02 合同和单独计划，DAT-03C provider 建议仍未授权。
+- [x] **Step 2: 更新领域合同摘要**：只改候选构建与状态相关段落，不重写 DAT-02 的 reference hash/approval 语义；链接本设计规格，保持目标合同与交付状态分开。
+- [x] **Step 3: 更新进度/交付状态**：报告逐项精确验证范围、是否推送、精确 SHA Actions 终态；没有完成的 full Linux/PostgreSQL/Actions/merge/deployment/user acceptance 明确标未完成。
+- [x] **Step 4: 运行文档门禁**
 
 Run: `git diff --check`
 
@@ -322,8 +322,8 @@ Commit: `docs(dat03): record candidate construction delivery evidence`
 
 ## Self-review / execution stop rules
 
-- [ ] 每个 DAT-03A task 有独立 RED/GREEN，候选正文加密且 metadata/API 分离。
-- [ ] DAT-03B 未包含在本计划；DAT-02 reference 版本/hash/审核门槛未满足前不创建归档/冻结接口。
-- [ ] 没有 provider、真实模型/目标、自动审批或自动冻结实现。
-- [ ] 旧 dataset/run hash、既有 DAT-03 preview one-shot/receipt-only 路径保持兼容。
+- [x] 每个 DAT-03A task 有独立 RED/GREEN，候选正文加密且 metadata/API 分离。
+- [x] DAT-03B 未包含在本计划；DAT-02 reference 版本/hash/审核门槛未满足前不创建归档/冻结接口。
+- [x] 没有 provider、真实模型/目标、自动审批或自动冻结实现。
+- [x] 旧 dataset/run hash、既有 DAT-03 preview one-shot/receipt-only 路径保持兼容。
 - [ ] 全量测试、PostgreSQL parity、精确 SHA Actions、push、merge、deployment、acceptance 分开报告。
