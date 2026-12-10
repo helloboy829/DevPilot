@@ -40,6 +40,7 @@
 | --- | --- |
 | `backend/app/evaluation/tables.py` | 新增候选版本、质量报告和一次性内容读取回执的 SQLAlchemy Core 表定义；候选正文只存加密 artifact 元数据。 |
 | `backend/app/evaluation/migrations/versions/eval_0032_material_candidates.py` | DAT-03A 候选/质量/一次性回执 schema 的追加迁移；升级/降级不得改写既有数据。 |
+| `backend/app/evaluation/migrations/versions/eval_0033_material_candidate_operation_registry.py` | 跨 candidate-create/content-open operation UUID 的共享唯一注册表；事务触发器回填旧回执并原子拒绝跨类型复用。 |
 | `backend/app/evaluation/material_candidate_store.py` | AES-GCM 加密、AAD 绑定、完整性校验、原子发布、生成 ID 路径及 bounded read。 |
 | `backend/app/evaluation/material_candidates.py` | 严格 DTO、候选 hash、来源绑定、确定性质量规则与报告 DTO。 |
 | `backend/app/evaluation/material_candidate_repository.py` | 批次/组件 owner-scoped 查询、追加候选修订、质量报告、operation receipt 和并发 revision 检查。 |
@@ -73,7 +74,7 @@
 - 新增后，把现有测试中表示当前 head 的 `eval_0031` 断言更新为 `eval_0032`，但保留所有显式 downgrade target 与历史 migration revision。
 - 此迁移不改 `evaluation_datasets`、`evaluation_samples`、`evaluation_references` 或旧 hash 字段。
 
-- [ ] **Step 1: 先写迁移红测**：断言 head 迁移后新增三表、检查约束/唯一性/FK 存在、batch-owner mismatch 拒绝、candidate metadata 不含 `source_manifest` JSON、quality report UPDATE/DELETE 均拒绝，旧 DAT-03 表及行 schema 不变；升级到 head 再降级到 `eval_0031` 应删除且只删除三张新表/guard/owner index，之后重新升级成功。
+- [ ] **Step 1: 先写迁移红测**：断言 `eval_0032` 增加候选/质量/内容 receipt 三表和 Task 1 constraints；`eval_0033` 增加 operation registry/atomic insert triggers、回填已有 candidate/create 与 content-open receipts、同 UUID 跨类型冲突、downgrade 删除 registry/triggers/function。覆盖 batch-owner mismatch、`cand_<32 lowercase hex>` encrypted-store artifact ID、无 source artifact FK、candidate metadata 无 source-manifest JSON、quality UPDATE/DELETE 拒绝、legacy 数据/schema 不变和 head re-upgrade；更新 current-head 断言到 `eval_0033`，显式 downgrade targets 保持原值。
 - [ ] **Step 2: 运行红测**
 
 Run: `cd backend; uv run --no-sync pytest tests/test_material_candidates_migrations.py -q`
@@ -185,7 +186,11 @@ Commit: `feat(dat03): validate candidate revisions deterministically`
 
 **Files:**
 - Create: `backend/app/evaluation/material_candidate_repository.py`
-- Create: `backend/tests/test_material_candidate_repository.py`
+- Create: `backend/app/evaluation/migrations/versions/eval_0033_material_candidate_operation_registry.py`
+- Modify: `backend/app/evaluation/tables.py` (shared operation-registry metadata)
+- Modify: `backend/tests/test_material_candidate_repository.py`
+- Modify: `backend/tests/test_material_candidates_migrations.py`, `backend/tests/test_candidate_upgrade_recovery.py`
+- Update migration current-head assertions to `eval_0033`: `test_approval_requests_migrations.py`, `test_dispatch_journal.py`, `test_evaluation_datasets.py`, `test_evaluation_plans.py`, `test_evaluation_registry.py`, `test_external_qa_quarantine_migrations.py`, `test_formal_approval_migrations.py`, `test_material_intake_migrations.py`, `test_performance_run_ledger_migrations.py`, `test_qa_assessments_migrations.py`, `test_qa_evidence.py`, `test_qa_execution.py`, `test_qa_independent_archives_migrations.py`, `test_qa_report_archives.py`, `test_qa_retests.py`, `test_request_version_repository.py`, `test_review_tasks_migrations.py`; preserve historical and downgrade targets.
 - Modify: `backend/app/evaluation/material_candidates.py` (metadata/receipt DTOs only)
 
 ```python
@@ -207,9 +212,9 @@ Add `CandidateRevisionMetadata`, `CandidateRevisionSummary`, `CandidateContentRe
 3. Compute independent candidate and quality hashes using the validated payload and source manifest; verify the returned hashes agree with all reference bindings and versions. Generate a random `cand_<32 lowercase hex>` artifact ID and next revision=`expected_previous_revision+1`; write encrypted canonical payload outside DB transaction with `CandidateArtifactBinding(owner,batch,component,kind,revision)`.
 4. In one short DB transaction, revalidate batch/component/source artifact statuses and retention, recheck current revision equals `expected_previous_revision`, recheck referenced input revision identity/hash, and ensure operation ID is unused; insert candidate metadata + immutable quality report and update component status to existing `candidate` only after successful input candidate persistence. Do not alter `component_count`. If filesystem write/DB commit is uncertain, leave the immutable encrypted artifact in place and use GET-only original operation receipt; never delete/rewrite or auto retry.
 
-The `operation_id` on candidate revision is the candidate-create receipt. `record_content_open` inserts the separate one-shot `material_candidate_content_receipts` row; check both owner-scoped receipt namespaces before writing and return conflict for an already-used ID. The API route in Task 5 must consume this receipt before decrypting/responding, so a failed/unknown open cannot replay plaintext. DB report `issue_codes` serializes only `CandidateIssue` DTO fields (code/sample ID/source locator), never input/reference text.
+The `operation_id` on candidate revision is the candidate-create receipt. `record_content_open` inserts the separate one-shot `material_candidate_content_receipts` row; `eval_0033` triggers atomically reserve either UUID in one `material_candidate_operations` primary-key namespace, including backfilled receipts. Prechecks may return early conflicts but are not the uniqueness guarantee; trigger/registry insertion is the final race-safe invariant. The API route in Task 5 must consume this receipt before decrypting/responding, so a failed/unknown open cannot replay plaintext. DB report `issue_codes` serializes only `CandidateIssue` DTO fields (code/sample ID/source locator), never input/reference text.
 
-- [ ] **Step 1: 写红测**：owner 可读自己的 metadata；另一 owner 得统一 not-found；component/batch 错配拒绝；`input` 与 `reference` revision 序列独立；revision 单调追加、不覆盖旧 hash；重复 operation ID 冲突且 GET receipt 只返 metadata（candidate create 与 content-open operation 均覆盖）；candidate `retention_until` 必须 timezone-aware、在未来且不晚于任何 source artifact retention；并发 `expected_previous_revision` 过期时 conflict；批次清单 `component_count` 保持不变；仅成功写入 input candidate 后把组件状态更新为既有允许值 `candidate`；仓储重新计算的 quality report 与 candidate hash/rules version 必须匹配；调用者不能注入或覆盖报告。
+- [ ] **Step 1: 写红测**：owner 可读自己的 metadata；另一 owner 得统一 not-found；component/batch 错配拒绝；`input` 与 `reference` revision 序列独立；revision 单调追加、不覆盖旧 hash；重复 operation ID 冲突且 GET receipt 只返 metadata（candidate create 与 content-open operation 均覆盖），并以两个并发事务交错复现跨类型 UUID reuse 只有一个获胜；candidate `retention_until` 必须 timezone-aware、在未来且不晚于任何 source artifact retention；并发 `expected_previous_revision` 过期时 conflict；批次清单 `component_count` 保持不变；仅成功写入 input candidate 后把组件状态更新为既有允许值 `candidate`；仓储重新计算的 quality report 与 candidate hash/rules version 必须匹配；调用者不能注入或覆盖报告。
 - [ ] **Step 2: 运行红测**
 
 Run: `cd backend; uv run pytest tests/test_material_candidate_repository.py -q`
@@ -218,12 +223,12 @@ Expected: FAIL，因为 repository module 不存在。
 - [ ] **Step 3: 实现短读 → 加密写 → 短事务**：按上方 creation algorithm 查询 owner/batch/component/source mappings、retention、parser/hash 和 reference linkage；候选行/locator manifest canonicalize、计算 quality、加密 ArtifactStore write 全都在 DB 事务外。随后一个 transaction 重验 owner/状态/expected revision/input FK/source retention、重复 operation UUID，插入候选元数据和不可变 report，并只在成功 input candidate 后把组件 status 改为既有 `candidate`；任何 `component_count` 均不写。未知文件/DB 结果保留 artifact，使用同一 operation ID GET-only 对账，不做 delete/rewrite/retry。
 - [ ] **Step 4: 测试迁移/仓储/现有 intake**
 
-Run: `cd backend; uv run --no-sync pytest tests/test_material_candidate_repository.py tests/test_material_intake.py tests/test_material_repository.py tests/test_material_candidates_migrations.py -q`
+Run: `cd backend; uv run --no-sync pytest tests/test_material_candidate_repository.py tests/test_material_intake.py tests/test_material_repository.py tests/test_material_candidates_migrations.py tests/test_candidate_upgrade_recovery.py -q`
 Expected: 全部通过；现有批次 API 与 manifest 不回归。
 
 - [ ] **Step 5: 格式与提交**
 
-Run: `cd backend; uv run --no-sync ruff check app/evaluation/material_candidate_repository.py app/evaluation/material_candidates.py tests/test_material_candidate_repository.py; uv run --no-sync ruff format --check app/evaluation/material_candidate_repository.py app/evaluation/material_candidates.py tests/test_material_candidate_repository.py; git diff --check`
+Run: `cd backend; uv run --no-sync ruff check app/evaluation/material_candidate_repository.py app/evaluation/material_candidates.py app/evaluation/tables.py app/evaluation/migrations/versions/eval_0033_material_candidate_operation_registry.py tests/test_material_candidate_repository.py tests/test_material_candidates_migrations.py tests/test_candidate_upgrade_recovery.py; uv run --no-sync ruff format --check app/evaluation/material_candidate_repository.py app/evaluation/material_candidates.py app/evaluation/tables.py app/evaluation/migrations/versions/eval_0033_material_candidate_operation_registry.py tests/test_material_candidate_repository.py tests/test_material_candidates_migrations.py tests/test_candidate_upgrade_recovery.py; git diff --check`
 
 Commit: `feat(dat03): persist sourced candidate revisions`
 
@@ -306,7 +311,7 @@ Run: `cd backend; make lint; make test-blocking-io; make test`
 
 Run: `python scripts/pnpm.py check; python scripts/pnpm.py format; python scripts/pnpm.py test`
 
-Run PostgreSQL migration parity with isolated `TEST_POSTGRES_URI` per `backend/AGENTS.md`; verify the `eval_0032` head/downgrade/upgrade. Do not use a business database.
+Run PostgreSQL migration parity with isolated `TEST_POSTGRES_URI` per `backend/AGENTS.md`; verify `eval_0032`/`eval_0033` head, downgrade and re-upgrade. Do not use a business database.
 
 - [ ] **Step 6: 提交、推送和精确 SHA 核验**：按前述 task 的独立提交顺序完成；全量门禁后只推送该分支，记录最新精确 SHA 的每个 Actions job 终态。CI 通过不等于 merge、部署或真实用户验收。
 
