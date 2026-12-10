@@ -330,6 +330,13 @@ test("material batches expose candidate metadata, explicit persistence, one-shot
         .at(-1);
       expect(route.request().method()).toBe("GET");
       expect(operationId).toBe(candidateOperationId);
+      if (receiptGets === 1) {
+        await route.fulfill({
+          status: 503,
+          json: { detail: "receipt temporarily unavailable" },
+        });
+        return;
+      }
       await route.fulfill({
         headers: { "Cache-Control": "private, no-store" },
         json: {
@@ -343,6 +350,20 @@ test("material batches expose candidate metadata, explicit persistence, one-shot
     },
   );
 
+  await page.addInitScript(() => {
+    const originalSetItem = Object.getOwnPropertyDescriptor(
+      Storage.prototype,
+      "setItem",
+    )?.value as Storage["setItem"];
+    Storage.prototype.setItem = function (this: Storage, key, value) {
+      if (
+        key.startsWith("devpilot.material-candidate.pending.v1:") &&
+        sessionStorage.getItem("fail-candidate-pending-storage") === "1"
+      )
+        throw new DOMException("storage unavailable", "QuotaExceededError");
+      Reflect.apply(originalSetItem, this, [key, value]);
+    };
+  });
   await page.goto("/workspace/material-batches");
   await page
     .getByRole("button", { name: "Open batch Synthetic intake" })
@@ -407,13 +428,68 @@ test("material batches expose candidate metadata, explicit persistence, one-shot
   await page
     .getByRole("button", { name: "Confirm and save candidate" })
     .click();
-  await expect(
-    page.getByText(/Receipt found for the original operation ID/),
-  ).toBeVisible();
+  const pendingReceipt = page.getByRole("alert", {
+    name: "Candidate operation receipts need reconciliation",
+  });
+  await expect(pendingReceipt).toBeVisible();
+  await expect(pendingReceipt.getByText(candidateOperationId)).toBeVisible();
   expect(candidateCreates).toBe(1);
   expect(receiptGets).toBe(1);
-  expect(candidateLists).toBe(3);
+  const storedOperations = await page.evaluate(() =>
+    Object.entries(localStorage)
+      .filter(([key]) =>
+        key.startsWith("devpilot.material-candidate.pending.v1:"),
+      )
+      .flatMap(([, value]) => JSON.parse(value)),
+  );
+  expect(storedOperations).toEqual([
+    {
+      operationId: candidateOperationId,
+      operationKind: "candidate_create",
+    },
+  ]);
+  expect(JSON.stringify(storedOperations)).not.toContain(
+    "SWITCH_CLEAR_SENTINEL",
+  );
+
+  await page.reload();
+  const restoredReceipt = page.getByRole("alert", {
+    name: "Candidate operation receipts need reconciliation",
+  });
+  await expect(restoredReceipt).toBeVisible();
+  await expect(restoredReceipt.getByText(candidateOperationId)).toBeVisible();
+  await restoredReceipt
+    .getByRole("button", { name: "Check original operation receipt" })
+    .click();
+  await expect(restoredReceipt).toHaveCount(0);
+  expect(candidateCreates).toBe(1);
+  expect(receiptGets).toBe(2);
+  expect(candidateLists).toBe(2);
+  const remainingOperations = await page.evaluate(() =>
+    Object.entries(localStorage).filter(([key]) =>
+      key.startsWith("devpilot.material-candidate.pending.v1:"),
+    ),
+  );
+  expect(remainingOperations).toEqual([]);
   await expect(page.getByText("synthetic", { exact: true })).toHaveCount(0);
+
+  await page
+    .getByRole("button", { name: "Open batch Synthetic intake" })
+    .click();
+  await page.getByRole("button", { name: "Load candidates" }).click();
+  await page.evaluate(() =>
+    sessionStorage.setItem("fail-candidate-pending-storage", "1"),
+  );
+  const opensBeforeStorageFailure = contentOpens;
+  await page.getByRole("button", { name: "Open content once" }).click();
+  await expect(
+    page.getByText(/Could not durably save the original operation ID/),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Open content once" }),
+  ).toBeDisabled();
+  expect(contentOpens).toBe(opensBeforeStorageFailure);
+  expect(receiptGets).toBe(2);
 });
 
 test("material batches reconcile a delayed unknown candidate create after switching batches", async ({

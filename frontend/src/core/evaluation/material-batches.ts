@@ -207,15 +207,18 @@ export async function createMaterialCandidate(
   batchId: string,
   componentId: string,
   candidate: MaterialCandidateCreate,
+  operationId: string,
 ) {
-  const operationId = crypto.randomUUID();
   try {
-    return await evaluationApi<MaterialCandidateMetadata>(
+    const result = await evaluationApi<MaterialCandidateMetadata>(
       `evaluation/material-batches/${encodeURIComponent(batchId)}/components/${encodeURIComponent(componentId)}/candidates`,
       { ...candidate, operation_id: operationId },
       "POST",
       12 * 1024 * 1024,
     );
+    if (result.operation_id !== operationId)
+      throw new Error("Candidate create operation ID mismatch");
+    return result;
   } catch {
     // The POST may have committed. Expose only its ID for exact-ID GET reconciliation;
     // never retain or replay the candidate body here.

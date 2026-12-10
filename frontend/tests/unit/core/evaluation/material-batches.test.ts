@@ -50,17 +50,19 @@ it("lists metadata only and preserves input/reference separation", async () => {
   );
 });
 
-it("creates with a fresh UUID and explicit persist confirmation in the body", async () => {
+it("uses the caller-persisted operation ID and explicit persist confirmation", async () => {
   const operationId = "00000000-0000-4000-8000-000000000001";
-  const randomUUID = rs
-    .spyOn(crypto, "randomUUID")
-    .mockReturnValue(operationId);
   state.api.mockResolvedValue({
     operation_id: operationId,
     revision_id: "rev1",
   });
 
-  await createMaterialCandidate("batch1", "component1", inputCandidate);
+  await createMaterialCandidate(
+    "batch1",
+    "component1",
+    inputCandidate,
+    operationId,
+  );
 
   expect(state.api).toHaveBeenCalledWith(
     "evaluation/material-batches/batch1/components/component1/candidates",
@@ -68,7 +70,6 @@ it("creates with a fresh UUID and explicit persist confirmation in the body", as
     "POST",
     12 * 1024 * 1024,
   );
-  randomUUID.mockRestore();
 });
 
 it("opens plaintext only through a distinct one-shot content DTO", async () => {
@@ -109,19 +110,41 @@ it("reconciles an uncertain write by reading the exact original operation ID", a
   );
 });
 
-it("surfaces only the generated operation ID after uncertain POST and never replays", async () => {
-  const operationId = "00000000-0000-4000-8000-000000000002";
-  const randomUUID = rs
-    .spyOn(crypto, "randomUUID")
-    .mockReturnValue(operationId);
-  state.api.mockRejectedValue(new Error("network failure"));
+it("treats a mismatched create response ID as unknown and retains the original ID", async () => {
+  const operationId = "00000000-0000-4000-8000-000000000003";
+  state.api.mockResolvedValue({
+    operation_id: "00000000-0000-4000-8000-000000000004",
+    revision_id: "rev1",
+  });
 
   await expect(
-    createMaterialCandidate("batch1", "component1", inputCandidate),
+    createMaterialCandidate(
+      "batch1",
+      "component1",
+      inputCandidate,
+      operationId,
+    ),
   ).rejects.toMatchObject({
     name: MaterialCandidateWriteUnknown.name,
     operationId,
   });
   expect(state.api).toHaveBeenCalledTimes(1);
-  randomUUID.mockRestore();
+});
+
+it("surfaces only the caller-persisted operation ID after uncertain POST and never replays", async () => {
+  const operationId = "00000000-0000-4000-8000-000000000002";
+  state.api.mockRejectedValue(new Error("network failure"));
+
+  await expect(
+    createMaterialCandidate(
+      "batch1",
+      "component1",
+      inputCandidate,
+      operationId,
+    ),
+  ).rejects.toMatchObject({
+    name: MaterialCandidateWriteUnknown.name,
+    operationId,
+  });
+  expect(state.api).toHaveBeenCalledTimes(1);
 });

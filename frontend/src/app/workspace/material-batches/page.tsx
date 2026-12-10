@@ -16,6 +16,7 @@ import {
   WorkspaceContainer,
   WorkspaceHeader,
 } from "@/components/workspace/workspace-container";
+import { useAuth } from "@/core/auth/AuthProvider";
 import {
   createMaterialCandidate,
   getMaterialBatch,
@@ -37,13 +38,13 @@ import type {
   MaterialPreviewReceipt,
   MaterialPreviewResult,
 } from "@/core/evaluation/material-batches";
+import {
+  loadPendingCandidateOperations,
+  persistPendingCandidateOperation,
+  removePendingCandidateOperation,
+  type PendingCandidateOperation,
+} from "@/core/evaluation/material-candidate-pending";
 import { useI18n } from "@/core/i18n/hooks";
-
-type PendingCandidateOperation = {
-  operationId: string;
-  operationKind: "candidate_create" | "content_open";
-  needsReconciliation: boolean;
-};
 
 function formatDate(value: string, locale: string) {
   const date = new Date(value);
@@ -56,6 +57,14 @@ function formatDate(value: string, locale: string) {
 }
 
 export default function MaterialBatchesPage() {
+  const { user } = useAuth();
+  const actor = user?.id ?? null;
+  return (
+    <MaterialBatchesAccountPage key={actor ?? "anonymous"} actor={actor} />
+  );
+}
+
+function MaterialBatchesAccountPage({ actor }: { actor: string | null }) {
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
   const [batches, setBatches] = useState<MaterialBatchSummary[]>([]);
@@ -97,6 +106,11 @@ export default function MaterialBatchesPage() {
   const [pendingCandidateOperations, setPendingCandidateOperations] = useState<
     PendingCandidateOperation[]
   >([]);
+  const pendingCandidateOperationsRef = useRef<PendingCandidateOperation[]>([]);
+  const [candidatePendingStorageReady, setCandidatePendingStorageReady] =
+    useState(false);
+  const [candidatePendingStorageError, setCandidatePendingStorageError] =
+    useState(false);
   const [candidateReceiptLoadingId, setCandidateReceiptLoadingId] = useState<
     string | null
   >(null);
@@ -126,6 +140,22 @@ export default function MaterialBatchesPage() {
       setLoadingList(false);
     }
   }, [zh]);
+
+  useEffect(() => {
+    try {
+      if (!actor) throw new Error("Authenticated account is unavailable");
+      const pending = loadPendingCandidateOperations(actor);
+      pendingCandidateOperationsRef.current = pending;
+      setPendingCandidateOperations(pending);
+      setCandidatePendingStorageReady(true);
+      setCandidatePendingStorageError(false);
+    } catch {
+      pendingCandidateOperationsRef.current = [];
+      setPendingCandidateOperations([]);
+      setCandidatePendingStorageReady(false);
+      setCandidatePendingStorageError(true);
+    }
+  }, [actor]);
 
   useEffect(() => {
     void loadBatches();
@@ -165,39 +195,67 @@ export default function MaterialBatchesPage() {
     operationId: string,
     operationKind: PendingCandidateOperation["operationKind"],
   ) {
-    setPendingCandidateOperations((current) => {
-      const existing = current.find((item) => item.operationId === operationId);
-      if (existing) return current;
-      return [
-        ...current,
-        { operationId, operationKind, needsReconciliation: false },
-      ];
-    });
+    const current = pendingCandidateOperationsRef.current;
+    const existing = current.find((item) => item.operationId === operationId);
+    if (existing) return;
+    if (!actor || !candidatePendingStorageReady)
+      throw new Error("Candidate operation storage is unavailable");
+    persistPendingCandidateOperation(actor, { operationId, operationKind });
+    const next = [
+      ...current,
+      { operationId, operationKind, needsReconciliation: false },
+    ];
+    pendingCandidateOperationsRef.current = next;
+    setPendingCandidateOperations(next);
   }
 
   function markCandidateOperationUnresolved(operationId: string) {
-    setPendingCandidateOperations((current) =>
-      current.map((item) =>
-        item.operationId === operationId
-          ? { ...item, needsReconciliation: true }
-          : item,
-      ),
+    const next = pendingCandidateOperationsRef.current.map((item) =>
+      item.operationId === operationId
+        ? { ...item, needsReconciliation: true }
+        : item,
     );
+    // The durable record intentionally stores only ID and kind; a restored item
+    // is unresolved by definition, so this state change requires no storage write.
+    pendingCandidateOperationsRef.current = next;
+    setPendingCandidateOperations(next);
   }
 
   function confirmCandidateOperation(operationId: string) {
-    setPendingCandidateOperations((current) =>
-      current.filter((item) => item.operationId !== operationId),
-    );
+    if (!actor) return;
+    try {
+      removePendingCandidateOperation(actor, operationId);
+      const next = pendingCandidateOperationsRef.current.filter(
+        (item) => item.operationId !== operationId,
+      );
+      pendingCandidateOperationsRef.current = next;
+      setPendingCandidateOperations(next);
+    } catch {
+      // Never clear the in-memory ID if durable removal failed; reload must still reconcile it.
+      setCandidatePendingStorageReady(false);
+      setCandidatePendingStorageError(true);
+      markCandidateOperationUnresolved(operationId);
+      setCandidateError(
+        zh
+          ? "回执已确认，但本地待核对记录无法清除；仍保留原操作 ID。"
+          : "Receipt confirmed, but the local pending record could not be cleared; the original operation ID is retained.",
+      );
+    }
   }
 
   async function reconcilePendingCandidateOperation(operationId: string) {
     if (candidateReceiptLoadingId) return;
     setCandidateReceiptLoadingId(operationId);
     try {
+      const pending = pendingCandidateOperationsRef.current.find(
+        (item) => item.operationId === operationId,
+      );
       const receipt = await getMaterialCandidateOperation(operationId);
-      if (receipt.operation_id !== operationId)
-        throw new Error("Candidate operation receipt ID mismatch");
+      if (
+        receipt.operation_id !== operationId ||
+        receipt.operation_kind !== pending?.operationKind
+      )
+        throw new Error("Candidate operation receipt mismatch");
       confirmCandidateOperation(operationId);
     } catch {
       markCandidateOperationUnresolved(operationId);
@@ -386,18 +444,38 @@ export default function MaterialBatchesPage() {
               >,
             }),
       };
-      await createMaterialCandidate(selected.id, candidateComponentId, payload);
+      if (!actor || !candidatePendingStorageReady)
+        throw new Error("candidate-operation-storage-unavailable");
+      const operationId = crypto.randomUUID();
+      try {
+        rememberCandidateOperation(operationId, "candidate_create");
+      } catch {
+        setCandidatePendingStorageReady(false);
+        setCandidatePendingStorageError(true);
+        setCandidateError(
+          zh
+            ? "无法在本机安全保存原操作 ID；未发送候选写入。请检查浏览器存储并刷新后重试。"
+            : "Could not durably save the original operation ID; the candidate write was not sent. Check browser storage before retrying.",
+        );
+        return;
+      }
+      const created = await createMaterialCandidate(
+        selected.id,
+        candidateComponentId,
+        payload,
+        operationId,
+      );
+      confirmCandidateOperation(operationId);
       if (epoch !== candidateEpoch.current) return;
       clearCandidateEditor();
       await loadCandidates(candidateComponentId);
       setCandidateNotice(
         zh
           ? "候选已保存；规则检查结果仍待人工审核。"
-          : "Candidate saved; rule check passed / pending review.",
+          : `Candidate saved; rule check ${created.quality.status}; pending review.`,
       );
     } catch (error) {
       if (error instanceof MaterialCandidateWriteUnknown) {
-        rememberCandidateOperation(error.operationId, "candidate_create");
         if (epoch === candidateEpoch.current) {
           setCandidateRowsText("");
           setCandidateBindingsText("");
@@ -406,8 +484,11 @@ export default function MaterialBatchesPage() {
           const receipt = await getMaterialCandidateOperation(
             error.operationId,
           );
-          if (receipt.operation_id !== error.operationId)
-            throw new Error("Candidate operation receipt ID mismatch");
+          if (
+            receipt.operation_id !== error.operationId ||
+            receipt.operation_kind !== "candidate_create"
+          )
+            throw new Error("Candidate operation receipt mismatch");
           confirmCandidateOperation(error.operationId);
           if (epoch === candidateEpoch.current) {
             const componentId = candidateComponentId;
@@ -438,9 +519,14 @@ export default function MaterialBatchesPage() {
             ? zh
               ? "请提供有效的行 JSON 和来源绑定 JSON。"
               : "Enter valid row JSON and source-binding JSON."
-            : zh
-              ? "候选未能确认保存；正文已清除。"
-              : "Candidate could not be confirmed; plaintext was cleared.",
+            : error instanceof Error &&
+                error.message === "candidate-operation-storage-unavailable"
+              ? zh
+                ? "本地待核对记录不可用；未发送候选写入。"
+                : "Local receipt storage is unavailable; the candidate write was not sent."
+              : zh
+                ? "候选未能确认保存；正文已清除。"
+                : "Candidate could not be confirmed; plaintext was cleared.",
         );
       }
     } finally {
@@ -451,7 +537,27 @@ export default function MaterialBatchesPage() {
   async function openCandidateContent(candidate: MaterialCandidateMetadata) {
     if (candidateContentLoading) return;
     const epoch = ++candidateEpoch.current;
+    if (!actor || !candidatePendingStorageReady) {
+      setCandidateError(
+        zh
+          ? "本地待核对记录不可用；未打开候选正文。"
+          : "Local receipt storage is unavailable; candidate content was not opened.",
+      );
+      return;
+    }
     const operationId = crypto.randomUUID();
+    try {
+      rememberCandidateOperation(operationId, "content_open");
+    } catch {
+      setCandidatePendingStorageReady(false);
+      setCandidatePendingStorageError(true);
+      setCandidateError(
+        zh
+          ? "无法在本机安全保存原操作 ID；未发送正文打开请求。请检查浏览器存储并刷新后重试。"
+          : "Could not durably save the original operation ID; the content-open request was not sent.",
+      );
+      return;
+    }
     setCandidateContentLoading(true);
     setCandidateContentOpen(true);
     setCandidatePlaintext(null);
@@ -461,6 +567,9 @@ export default function MaterialBatchesPage() {
         candidate.revision_id,
         operationId,
       );
+      if (content.operation_id !== operationId)
+        throw new Error("Candidate content operation ID mismatch");
+      confirmCandidateOperation(operationId);
       if (epoch === candidateEpoch.current) setCandidatePlaintext(content);
       else {
         content.rows.forEach((row) => {
@@ -471,11 +580,13 @@ export default function MaterialBatchesPage() {
         content.source_locator_manifest.bindings.length = 0;
       }
     } catch {
-      rememberCandidateOperation(operationId, "content_open");
       try {
         const receipt = await getMaterialCandidateOperation(operationId);
-        if (receipt.operation_id !== operationId)
-          throw new Error("Candidate operation receipt ID mismatch");
+        if (
+          receipt.operation_id !== operationId ||
+          receipt.operation_kind !== "content_open"
+        )
+          throw new Error("Candidate operation receipt mismatch");
         confirmCandidateOperation(operationId);
         if (epoch === candidateEpoch.current)
           setCandidateNotice(
@@ -533,6 +644,14 @@ export default function MaterialBatchesPage() {
                   : "Refresh"}
             </button>
           </header>
+
+          {candidatePendingStorageError && (
+            <p role="alert" className="text-destructive text-sm">
+              {zh
+                ? "待核对操作 ID 的本地存储不可用。恢复前不会发送候选写入或打开正文请求。"
+                : "Local storage for pending operation IDs is unavailable. Candidate writes and content-open requests stay disabled until it is restored."}
+            </p>
+          )}
 
           {error && (
             <p role="alert" className="text-destructive text-sm">
@@ -880,7 +999,10 @@ export default function MaterialBatchesPage() {
                                     void openCandidateContent(item)
                                   }
                                   type="button"
-                                  disabled={candidateContentLoading}
+                                  disabled={
+                                    candidateContentLoading ||
+                                    !candidatePendingStorageReady
+                                  }
                                 >
                                   {zh ? "一次性打开正文" : "Open content once"}
                                 </button>
@@ -1077,6 +1199,7 @@ export default function MaterialBatchesPage() {
                           className="bg-primary text-primary-foreground rounded px-3 py-2 text-sm disabled:opacity-50"
                           disabled={
                             !candidatePersistConfirmed ||
+                            !candidatePendingStorageReady ||
                             candidateSaving ||
                             candidateWriteUnknown ||
                             !candidatePurpose.trim() ||

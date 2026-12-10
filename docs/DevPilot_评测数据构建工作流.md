@@ -4,6 +4,8 @@
 
 > 目标合同，分阶段实现。本段其余内容定义目标行为，不因隔离候选实现存在而成为已交付：项目外候选 → 显式单项目映射 → 人工审核/冻结 → 计划选择组件数据版本 → 受控调用与评估。当前源码/候选/验证/合并/部署事实以[交付状态](DevPilot_Delivery_Status.md)和[实现进度](DevPilot_实现进度与下一步.md)为准。
 
+> **DAT-03A receipt recovery follow-up (2026-12-11; isolated candidate branch, not merged/deployed):** The candidate workbench persists only pending operation UUIDs and operation kinds in account-keyed browser storage before candidate-create or one-shot content-open POSTs. Candidate rows, references, source text, and request bodies are never placed in this journal. After reload, the UI restores IDs as unresolved but performs no automatic request; an explicit user action performs only owner-scoped GET reconciliation against the exact ID, and a matching operation kind is required before removal. If storage cannot be read/written, one-shot writes stay blocked.
+
 ## 产品流程
 
 核心流程为：材料包 → 项目外构建批次 → 按组件生成候选用例 → 归档到一个已有或新建项目 → 评测人员浏览、审核并冻结数据版本 → 计划选择组件适用的数据版本 → 将用例输入解析成该组件请求格式 → 受控发送请求并保存原生响应 → 按可用证据和规则评估。
