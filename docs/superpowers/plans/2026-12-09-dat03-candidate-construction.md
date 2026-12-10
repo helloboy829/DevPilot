@@ -238,12 +238,13 @@ Commit: `feat(dat03): persist sourced candidate revisions`
 **Files:**
 - Create: `backend/app/gateway/routers/evaluation_candidates.py`
 - Modify: `backend/app/gateway/app.py`
+- Modify: `backend/app/gateway/deps.py` (initialize candidate repository only after schema upgrade and only when encrypted candidate store is configured)
 - Modify: `backend/tests/test_material_candidate_router.py`
 
 **Interfaces:**
 - `POST /api/evaluation/material-batches/{batch_id}/components/{component_id}/candidates`：传 `operation_id`、`candidate_kind`、显式 source artifact/locator 映射和规范化候选 rows；要求当前登录用户有批次访问权及显式文本持久化授权。
 - `GET /api/evaluation/material-batches/{batch_id}/components/{component_id}/candidates`：metadata-only revisions/quality summaries，不返回 input/reference 明文。
-- `POST /api/evaluation/material-candidates/{revision_id}/content`：请求 `open_content=true`、一次性 operation UUID；校验 owner、批次/组件、retention、密文 hash/size/AAD，响应 `Cache-Control: private, no-store`。重复 operation 不能重放正文。
+- `POST /api/evaluation/material-candidates/{revision_id}/content`：请求 `open_content=true`、一次性 operation UUID；先在数据库原子消费跨类型全局唯一的 content-open receipt，再校验 owner、批次/组件、retention、密文 hash/size/AAD 并解密。receipt 必须在首次解密/响应前提交；即使解密失败或结果未知也不能重放正文。响应 `Cache-Control: private, no-store`。
 - `GET /api/evaluation/material-candidates/operations/{operation_id}`：仅原 operation receipt metadata，用于未知 POST 对账。
 
 - [ ] **Step 1: 写红测**：跨 owner、Agent/internal caller、未显式 `open_content`、过期来源、密文篡改、重复 operation ID 均不能返回正文；正常 content 读取 no-store；list/get 默认不含 `input`、`expected`、明文 source excerpt、owner ID、storage path/key。
@@ -252,7 +253,7 @@ Commit: `feat(dat03): persist sourced candidate revisions`
 Run: `cd backend; uv run pytest tests/test_material_candidate_router.py -q`
 Expected: FAIL，因为 router/API 未注册。
 
-- [ ] **Step 3: 实现 router**：遵循 `evaluation_materials.py` 的安全错误映射、权限依赖与 owner context；候选写入前重新读取已映射附件并校验 owner、批次、uploaded 状态、保留期限、字节数及 SHA-256，再按记录的 parser version 解析并验证 source locator 存在；内容解密/JSON parse 放入 `asyncio.to_thread`；日志只记录 operation ID/对象 ID/错误类别，不记录正文。
+- [ ] **Step 3: 实现 route/bootstrap**：在 schema upgrade 后仅当 candidate encryption store 有效时初始化 `MaterialCandidateRepository`; router 遵循 `evaluation_materials.py` 的安全错误映射、权限依赖与 owner context，并给候选 JSON body 设置有界读取（不超过 encrypted store payload 上限加小的 DTO/JSON overhead）。候选写入前重新读取已映射附件并校验 owner、批次、component mapping、uploaded/parsed 状态、保留期限、字节数及 SHA-256，再按记录的 parser version 解析并验证 source locator 存在；content-open route 必须先 commit one-shot receipt 再解密/响应。内容解密/JSON parse 放入 `asyncio.to_thread`；日志只记录 operation ID/对象 ID/错误类别，不记录正文。
 - [ ] **Step 4: API 与 intake 回归**
 
 Run: `cd backend; uv run pytest tests/test_material_candidate_router.py tests/test_material_repository.py tests/test_material_intake.py tests/test_material_parser.py -q`
