@@ -1,10 +1,10 @@
 # DevPilot 评测数据构建与执行工作流
 
-> **DAT-03 当前候选实现补充（2026-12-10；隔离分支 `codex/dat03-candidate-flow-design`，未合并/部署）**：既有批次/附件/确定性解析/一次性无正文回执仍按本合同运行。候选分支增加 `eval_0032..0033`、AES-GCM candidate payload/source-locator manifest、独立输入/reference revisions、确定性质量报告、owner-scoped repository/API 与批次候选工作台；未知写入以原 UUID GET-only 对账。Task 1–6 有局部实现与定向回归，但完整后端门禁未通过：Windows/Python 3.12 全量 `13,705 passed / 183 failed / 40 errors / 151 skipped / 11 deselected / 7 subtests`；Blocking IO `68 passed / 4 failed`。Windows/POSIX chmod/fsync 和缺少 `lark-cli` 的失败已识别，其余全量失败未逐项完成归因。PostgreSQL parity 因无隔离 DSN 未运行。前端 Rstest `1,499 passed`、check/format 通过；材料批次 E2E `3 passed`。这些分支局部验证不构成端到端验收。DAT-03B 审核/单项目归档/显式冻结仍未实现且待 DAT-02 reference revision/hash/approval 合同门槛；DAT-03C provider 未授权。精确 SHA/Actions/push/merge/deployment 状态见[交付状态](DevPilot_Delivery_Status.md)。
+> **DAT-03 当前实现与交付边界（2026-12-12）**：DAT-03A 候选构建已随 PR #9 合并到 `main`，合并基线为 `98f6eb5c6019bdb7feed861c991854ef62e42369`；合并不代表部署或完整 DAT-03 验收。此前隔离分支的 Windows/Python 3.12 全量记录 `13,705 passed / 183 failed / 40 errors / 151 skipped / 11 deselected / 7 subtests`、Blocking IO `68 passed / 4 failed` 与前端 `1,499 passed` 是该历史快照的验证证据，不移用为合并 SHA 结果。当前 PR #8 同步提交 `ab68355d88be828a74ceaf4f791d82c31d19580f` 有 17/17 GitHub check runs success；该 PR 仍开放，结果不代表 DAT-03B 或全流程验收。DAT-03B 人工审核/单项目归档/显式冻结仍未实现，须先完成并批准 DAT-02 reference revision/hash/approval 合同及计划；DAT-03C provider 未授权。详细精确 SHA、Actions、部署边界见[交付状态](DevPilot_Delivery_Status.md)。
 
 > 目标合同，分阶段实现。本段其余内容定义目标行为，不因隔离候选实现存在而成为已交付：项目外候选 → 显式单项目映射 → 人工审核/冻结 → 计划选择组件数据版本 → 受控调用与评估。当前源码/候选/验证/合并/部署事实以[交付状态](DevPilot_Delivery_Status.md)和[实现进度](DevPilot_实现进度与下一步.md)为准。
 
-> **DAT-03A receipt recovery follow-up (2026-12-11; isolated candidate branch, not merged/deployed):** The candidate workbench persists only pending operation UUIDs and operation kinds in account-keyed browser storage before candidate-create or one-shot content-open POSTs. Candidate rows, references, source text, and request bodies are never placed in this journal. After reload, the UI restores IDs as unresolved but performs no automatic request; an explicit user action performs only owner-scoped GET reconciliation against the exact ID, and a matching operation kind is required before removal. If storage cannot be read/written, one-shot writes stay blocked.
+> **DAT-03A receipt recovery follow-up (merged in PR #9 on 2026-12-11; not deployed):** The candidate workbench persists only pending operation UUIDs and operation kinds in account-keyed browser storage before candidate-create or one-shot content-open POSTs. Candidate rows, references, source text, and request bodies are never placed in this journal. After reload, the UI restores IDs as unresolved but performs no automatic request; an explicit user action performs only owner-scoped GET reconciliation against the exact ID, and a matching operation kind is required before removal. If storage cannot be read/written, one-shot writes stay blocked.
 
 ## 产品流程
 
@@ -58,7 +58,7 @@ Reference 状态、revision/hash、审批和授权可见性由[数据集与指�
 
 - 保留现有项目、组件、数据版本、RequestSpec、计划和执行身份链；冻结数据的 ID/revision/hash 继续作为执行快照基础。
 - 新增项目外材料批次、源文件/artifact、组件清单、解析记录、逐组件构建状态、候选数据和归档关联；文件字节放受控 artifact 存储，数据库保存授权、定位、状态和 hash。
-- 现有 JSON/JSONL 导入作为人工构建入口继续保留。已部署基线的 QA sample 要求非空 expected；工作区 DAT-02 候选允许 expected 缺省/null，并允许无 reference 样本进入授权执行，但候选尚未提交、完整签核或部署。候选目前只将 expected 文本移入独立表，尚无 reference 状态、独立审批/修订/hash；其 dataset hash 仍含 expected。目标 v2 必须拆分输入/reference hash 与 revision，并在 plan、评估及授权展示处验证 approved 状态；旧 hash 仅走 v1 只读兼容，不隐式批准历史答案。
+- 现有 JSON/JSONL 导入作为人工构建入口继续保留。已部署基线的 QA sample 要求非空 expected；当前源码允许 expected 缺省/null，并允许无 reference 样本进入授权执行；这不表示 DAT-02 reference 生命周期已交付或部署。目前仅将 expected 文本存入独立表，仍无 reference 状态、独立审批/修订/hash；dataset hash 仍含 expected。目标 v2 必须拆分输入/reference hash 与 revision，并在 plan、评估及授权展示处验证 approved 状态；旧 hash 仅走 v1 只读兼容，不隐式批准历史答案。
 - 扩展项目组件与数据集的适用范围校验，并使提测版本/执行计划引用对应组件的数据快照。计划选择器只展示审核冻结且兼容的数据版本。
 - 前端增加构建批次向导、组件级进度和归档后数据审核视图；现有项目数据浏览/冻结和执行计划页面逐步接入。
 - App 负责权限、作业状态、项目归档、事务、审计和不可变版本；Harness/LangGraph 负责受限的材料理解和候选建议；解析、校验和计量由确定性服务执行。Agent 不直接改业务表、不执行上传脚本、不批准数据。
