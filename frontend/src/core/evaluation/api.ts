@@ -3,11 +3,23 @@ import { fetch } from "@/core/api/fetcher";
 import { getBackendBaseURL } from "@/core/config";
 import { readBoundedJSON } from "@/core/evaluation/bounded-json";
 
+export class EvaluationApiHttpError extends Error {
+  constructor(readonly status: number) {
+    super("Evaluation operation failed");
+    this.name = "EvaluationApiHttpError";
+  }
+}
+
+export type EvaluationApiOptions = {
+  preserveHttpStatus?: boolean;
+};
+
 export async function evaluationApi<T>(
   route: string,
   body?: unknown,
   method = "POST",
   maximumBytes?: number,
+  options: EvaluationApiOptions = {},
 ): Promise<T> {
   const response = await fetch(`${getBackendBaseURL()}/api/${route}`, {
     method: body === undefined && method === "POST" ? "GET" : method,
@@ -18,6 +30,8 @@ export async function evaluationApi<T>(
   });
   if (!response.ok && maximumBytes !== undefined) {
     void response.body?.cancel().catch(() => undefined);
+    if (options.preserveHttpStatus)
+      throw new EvaluationApiHttpError(response.status);
     throw new Error("Evaluation operation failed");
   }
   if (!response.ok)

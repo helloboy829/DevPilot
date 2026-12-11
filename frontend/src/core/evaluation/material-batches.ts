@@ -1,4 +1,4 @@
-import { evaluationApi } from "@/core/evaluation/api";
+import { EvaluationApiHttpError, evaluationApi } from "@/core/evaluation/api";
 
 export type MaterialBatchSummary = {
   id: string;
@@ -147,6 +147,16 @@ export type MaterialCandidateOperationReceipt = {
   created_at: string;
 };
 
+export class MaterialCandidateWriteRejected extends Error {
+  constructor(
+    readonly operationId: string,
+    readonly status: number,
+  ) {
+    super("Candidate write was rejected");
+    this.name = "MaterialCandidateWriteRejected";
+  }
+}
+
 export class MaterialCandidateWriteUnknown extends Error {
   constructor(readonly operationId: string) {
     super("Candidate write outcome is unknown");
@@ -215,13 +225,21 @@ export async function createMaterialCandidate(
       { ...candidate, operation_id: operationId },
       "POST",
       12 * 1024 * 1024,
+      { preserveHttpStatus: true },
     );
     if (result.operation_id !== operationId)
       throw new Error("Candidate create operation ID mismatch");
     return result;
-  } catch {
-    // The POST may have committed. Expose only its ID for exact-ID GET reconciliation;
-    // never retain or replay the candidate body here.
+  } catch (error) {
+    if (
+      error instanceof EvaluationApiHttpError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![408, 425, 429].includes(error.status)
+    )
+      throw new MaterialCandidateWriteRejected(operationId, error.status);
+    // Network failures, retryable HTTP outcomes, and invalid success responses
+    // may have committed. Expose only the original ID; never retain or replay body.
     throw new MaterialCandidateWriteUnknown(operationId);
   }
 }
@@ -244,5 +262,6 @@ export function getMaterialCandidateOperation(operationId: string) {
     undefined,
     "GET",
     16384,
+    { preserveHttpStatus: true },
   );
 }

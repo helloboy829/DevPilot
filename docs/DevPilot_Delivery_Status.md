@@ -28,6 +28,13 @@
 
 # DevPilot 当前交付状态 / Current delivery status
 
+## DAT-03A second review follow-up — December 11, 2026
+
+- **State:** Worktree-only changes on top of pushed SHA `cbfd90b5d5de1ac55976cd9ee208e80d9ecdbdd1`; not yet committed/pushed. PR #9 remains Draft/open at the prior SHA; merge is intentionally deferred until these changes are verified and the PR's required checks are enabled/completed.
+- **Fixes under validation:** Preserve bounded HTTP status for the candidate-create helper only. Non-retryable 4xx are represented as deterministic rejection instead of unknown write, keep the editor body, and clear the pre-write UUID only after exact owner-scoped receipt reconciliation confirms either a matching create receipt or 404. Other lookup failures remain unresolved; network/5xx/invalid-success responses remain GET-only and are never resent. The local operation journal rejects duplicate UUIDs and removal is keyed by UUID plus operation kind. Chinese and English save notices both show `pass`/`warning`/`blocked` separately from human review.
+- **Fresh validation:** Frontend `format`/`check` passed; focused evaluation API/client/journal tests **54 passed / 0 failed / 0 skipped**; full frontend Rstest **1,509 passed / 0 failed / 0 skipped**; production build succeeded; candidate-material browser E2E **3 passed**, including deterministic 422 retention, 409+404 rejection cleanup, 409+matching receipt reconciliation, reload recovery and storage-failure blocking. `git diff --check` passed; E2E server stopped and port 3000 confirmed free. These are local Windows/frontend gates only.
+- **Second review:** No Critical or Important findings remain in the implementation under review. A Minor stale-notice race after switching batches was also fenced: success/quality notices now render only when the candidate reload completed for the same batch/component. This notice-fence change was followed by the full frontend suite, check/format, build, and candidate E2E rerun noted above.
+
 ## DAT-03A receipt durability review fix — December 11, 2026
 
 - **PR/branch:** Draft PR #9, `codex/dat03-candidate-flow-design`, remains unmerged and undeployed. Review follow-up implementation was pushed as `d35991ecb157dbd0c0f1bfcfbaebe7170fd91f56`; remote branch was verified at that exact SHA. `.pytest-tmp/` remains local and untracked.

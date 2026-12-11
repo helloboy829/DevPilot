@@ -42,7 +42,7 @@ function parseStoredOperations(raw: string | null): StoredCandidateOperation[] {
   if (!Array.isArray(parsed) || parsed.length > MAX_PENDING_OPERATIONS)
     throw new Error("Candidate operation storage is invalid");
 
-  return parsed.map((value): StoredCandidateOperation => {
+  const operations = parsed.map((value): StoredCandidateOperation => {
     if (
       typeof value !== "object" ||
       value === null ||
@@ -62,6 +62,12 @@ function parseStoredOperations(raw: string | null): StoredCandidateOperation[] {
       operationKind: value.operationKind,
     };
   });
+  if (
+    new Set(operations.map((operation) => operation.operationId)).size !==
+    operations.length
+  )
+    throw new Error("Candidate operation storage contains duplicate IDs");
+  return operations;
 }
 
 function readStoredOperations(
@@ -111,23 +117,29 @@ export function persistPendingCandidateOperation(
   const existing = current.find(
     (item) => item.operationId === operation.operationId,
   );
-  if (existing) {
-    if (existing.operationKind !== operation.operationKind)
-      throw new Error("Candidate operation ID kind collision");
-    return;
-  }
+  if (existing)
+    throw new Error(
+      existing.operationKind === operation.operationKind
+        ? "Candidate operation ID is already pending"
+        : "Candidate operation ID kind collision",
+    );
   writeStoredOperations(accountId, [...current, operation], storage);
 }
 
 export function removePendingCandidateOperation(
   accountId: string,
   operationId: string,
+  operationKind: CandidateOperationKind,
   storage: CandidatePendingStorage = browserStorage(),
 ) {
   const current = readStoredOperations(accountId, storage);
   writeStoredOperations(
     accountId,
-    current.filter((item) => item.operationId !== operationId),
+    current.filter(
+      (item) =>
+        item.operationId !== operationId ||
+        item.operationKind !== operationKind,
+    ),
     storage,
   );
 }

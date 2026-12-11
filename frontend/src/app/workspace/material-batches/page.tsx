@@ -17,6 +17,7 @@ import {
   WorkspaceHeader,
 } from "@/components/workspace/workspace-container";
 import { useAuth } from "@/core/auth/AuthProvider";
+import { EvaluationApiHttpError } from "@/core/evaluation/api";
 import {
   createMaterialCandidate,
   getMaterialBatch,
@@ -25,6 +26,7 @@ import {
   getMaterialPreviewReceipt,
   listMaterialBatches,
   listMaterialCandidates,
+  MaterialCandidateWriteRejected,
   MaterialCandidateWriteUnknown,
   previewMaterialAttachment,
 } from "@/core/evaluation/material-batches";
@@ -197,7 +199,12 @@ function MaterialBatchesAccountPage({ actor }: { actor: string | null }) {
   ) {
     const current = pendingCandidateOperationsRef.current;
     const existing = current.find((item) => item.operationId === operationId);
-    if (existing) return;
+    if (existing)
+      throw new Error(
+        existing.operationKind === operationKind
+          ? "Candidate operation ID is already pending"
+          : "Candidate operation ID kind collision",
+      );
     if (!actor || !candidatePendingStorageReady)
       throw new Error("Candidate operation storage is unavailable");
     persistPendingCandidateOperation(actor, { operationId, operationKind });
@@ -221,15 +228,21 @@ function MaterialBatchesAccountPage({ actor }: { actor: string | null }) {
     setPendingCandidateOperations(next);
   }
 
-  function confirmCandidateOperation(operationId: string) {
-    if (!actor) return;
+  function confirmCandidateOperation(
+    operationId: string,
+    operationKind: PendingCandidateOperation["operationKind"],
+  ): boolean {
+    if (!actor) return false;
     try {
-      removePendingCandidateOperation(actor, operationId);
+      removePendingCandidateOperation(actor, operationId, operationKind);
       const next = pendingCandidateOperationsRef.current.filter(
-        (item) => item.operationId !== operationId,
+        (item) =>
+          item.operationId !== operationId ||
+          item.operationKind !== operationKind,
       );
       pendingCandidateOperationsRef.current = next;
       setPendingCandidateOperations(next);
+      return true;
     } catch {
       // Never clear the in-memory ID if durable removal failed; reload must still reconcile it.
       setCandidatePendingStorageReady(false);
@@ -237,9 +250,10 @@ function MaterialBatchesAccountPage({ actor }: { actor: string | null }) {
       markCandidateOperationUnresolved(operationId);
       setCandidateError(
         zh
-          ? "回执已确认，但本地待核对记录无法清除；仍保留原操作 ID。"
-          : "Receipt confirmed, but the local pending record could not be cleared; the original operation ID is retained.",
+          ? "操作已核对，但本地待核对记录无法清除；仍保留原操作 ID。"
+          : "Operation was reconciled, but its local pending record could not be cleared; the original operation ID is retained.",
       );
+      return false;
     }
   }
 
@@ -252,11 +266,13 @@ function MaterialBatchesAccountPage({ actor }: { actor: string | null }) {
       );
       const receipt = await getMaterialCandidateOperation(operationId);
       if (
+        !pending ||
         receipt.operation_id !== operationId ||
-        receipt.operation_kind !== pending?.operationKind
+        receipt.operation_kind !== pending.operationKind
       )
         throw new Error("Candidate operation receipt mismatch");
-      confirmCandidateOperation(operationId);
+      if (!confirmCandidateOperation(operationId, pending.operationKind))
+        throw new Error("Candidate operation journal cleanup failed");
     } catch {
       markCandidateOperationUnresolved(operationId);
     } finally {
@@ -465,17 +481,103 @@ function MaterialBatchesAccountPage({ actor }: { actor: string | null }) {
         payload,
         operationId,
       );
-      confirmCandidateOperation(operationId);
+      if (!confirmCandidateOperation(operationId, "candidate_create")) return;
       if (epoch !== candidateEpoch.current) return;
+      const savedBatchId = selected.id;
+      const savedComponentId = candidateComponentId;
       clearCandidateEditor();
-      await loadCandidates(candidateComponentId);
+      const candidatesReloaded = await loadCandidates(savedComponentId);
+      if (
+        !candidatesReloaded ||
+        selected?.id !== savedBatchId ||
+        candidateComponentId !== savedComponentId
+      )
+        return;
       setCandidateNotice(
         zh
-          ? "候选已保存；规则检查结果仍待人工审核。"
+          ? `候选已保存；规则检查${
+              created.quality.status === "pass"
+                ? "通过"
+                : created.quality.status === "warning"
+                  ? "有警告"
+                  : "受阻"
+            }；待人工审核。`
           : `Candidate saved; rule check ${created.quality.status}; pending review.`,
       );
     } catch (error) {
-      if (error instanceof MaterialCandidateWriteUnknown) {
+      if (error instanceof MaterialCandidateWriteRejected) {
+        let existingReceipt: Awaited<
+          ReturnType<typeof getMaterialCandidateOperation>
+        > | null = null;
+        if (error.status === 409) {
+          try {
+            const receipt = await getMaterialCandidateOperation(
+              error.operationId,
+            );
+            if (
+              receipt.operation_id !== error.operationId ||
+              receipt.operation_kind !== "candidate_create"
+            )
+              throw new Error("Candidate operation receipt mismatch");
+            existingReceipt = receipt;
+          } catch (lookupError) {
+            if (
+              !(
+                lookupError instanceof EvaluationApiHttpError &&
+                lookupError.status === 404
+              )
+            ) {
+              markCandidateOperationUnresolved(error.operationId);
+              if (epoch === candidateEpoch.current) {
+                setCandidateWriteUnknown(true);
+                setCandidateError(
+                  zh
+                    ? "候选请求发生冲突；原操作回执暂不可核实，已保留 ID 和编辑内容。"
+                    : "Candidate request conflicted; the original operation receipt could not be confirmed. Its ID and editor content are retained.",
+                );
+              }
+              return;
+            }
+          }
+        }
+        if (existingReceipt) {
+          if (
+            !confirmCandidateOperation(error.operationId, "candidate_create")
+          ) {
+            if (epoch === candidateEpoch.current)
+              setCandidateWriteUnknown(true);
+            return;
+          }
+          if (epoch === candidateEpoch.current) {
+            const componentId = candidateComponentId;
+            clearCandidateEditor();
+            if (await loadCandidates(componentId))
+              setCandidateNotice(
+                (zh
+                  ? "已通过原操作 ID 找到回执："
+                  : "Receipt found for the original operation ID: ") +
+                  existingReceipt.operation_id,
+              );
+          }
+        } else {
+          const cleared = confirmCandidateOperation(
+            error.operationId,
+            "candidate_create",
+          );
+          if (epoch === candidateEpoch.current) {
+            setCandidateError(
+              cleared
+                ? zh
+                  ? `候选请求被拒绝（HTTP ${error.status}）；正文保留，可修正后重新提交。`
+                  : `Candidate request was rejected (HTTP ${error.status}); the editor content is retained for correction.`
+                : zh
+                  ? `候选请求被拒绝（HTTP ${error.status}），但本地回执记录仍保留；请先核对原操作 ID。`
+                  : `Candidate request was rejected (HTTP ${error.status}), but its local receipt record remains; reconcile the original operation ID first.`,
+            );
+            if (!cleared) setCandidateWriteUnknown(true);
+          }
+        }
+      } else if (error instanceof MaterialCandidateWriteUnknown) {
         if (epoch === candidateEpoch.current) {
           setCandidateRowsText("");
           setCandidateBindingsText("");
@@ -489,7 +591,8 @@ function MaterialBatchesAccountPage({ actor }: { actor: string | null }) {
             receipt.operation_kind !== "candidate_create"
           )
             throw new Error("Candidate operation receipt mismatch");
-          confirmCandidateOperation(error.operationId);
+          if (!confirmCandidateOperation(error.operationId, "candidate_create"))
+            throw new Error("Candidate operation journal cleanup failed");
           if (epoch === candidateEpoch.current) {
             const componentId = candidateComponentId;
             const notice =
@@ -569,7 +672,8 @@ function MaterialBatchesAccountPage({ actor }: { actor: string | null }) {
       );
       if (content.operation_id !== operationId)
         throw new Error("Candidate content operation ID mismatch");
-      confirmCandidateOperation(operationId);
+      if (!confirmCandidateOperation(operationId, "content_open"))
+        throw new Error("Candidate operation journal cleanup failed");
       if (epoch === candidateEpoch.current) setCandidatePlaintext(content);
       else {
         content.rows.forEach((row) => {
@@ -587,7 +691,8 @@ function MaterialBatchesAccountPage({ actor }: { actor: string | null }) {
           receipt.operation_kind !== "content_open"
         )
           throw new Error("Candidate operation receipt mismatch");
-        confirmCandidateOperation(operationId);
+        if (!confirmCandidateOperation(operationId, "content_open"))
+          throw new Error("Candidate operation journal cleanup failed");
         if (epoch === candidateEpoch.current)
           setCandidateNotice(
             (zh

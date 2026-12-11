@@ -1,7 +1,18 @@
 import { afterEach, expect, it, rs } from "@rstest/core";
 
-const state = rs.hoisted(() => ({ api: rs.fn() }));
-rs.mock("@/core/evaluation/api", () => ({ evaluationApi: state.api }));
+const state = rs.hoisted(() => {
+  class EvaluationApiHttpError extends Error {
+    constructor(readonly status: number) {
+      super("Evaluation operation failed");
+      this.name = "EvaluationApiHttpError";
+    }
+  }
+  return { api: rs.fn(), EvaluationApiHttpError };
+});
+rs.mock("@/core/evaluation/api", () => ({
+  evaluationApi: state.api,
+  EvaluationApiHttpError: state.EvaluationApiHttpError,
+}));
 
 import {
   createMaterialCandidate,
@@ -69,6 +80,7 @@ it("uses the caller-persisted operation ID and explicit persist confirmation", a
     { ...inputCandidate, operation_id: operationId },
     "POST",
     12 * 1024 * 1024,
+    { preserveHttpStatus: true },
   );
 });
 
@@ -107,7 +119,46 @@ it("reconciles an uncertain write by reading the exact original operation ID", a
     undefined,
     "GET",
     16384,
+    { preserveHttpStatus: true },
   );
+});
+
+it("classifies a deterministic 4xx candidate rejection without calling it unknown", async () => {
+  const operationId = "00000000-0000-4000-8000-000000000005";
+  const rejection = new state.EvaluationApiHttpError(409);
+  state.api.mockRejectedValue(rejection);
+
+  await expect(
+    createMaterialCandidate(
+      "batch1",
+      "component1",
+      inputCandidate,
+      operationId,
+    ),
+  ).rejects.toMatchObject({
+    name: "MaterialCandidateWriteRejected",
+    operationId,
+    status: 409,
+  });
+  expect(state.api).toHaveBeenCalledTimes(1);
+});
+
+it("keeps 5xx candidate outcomes on the GET-only unknown-write path", async () => {
+  const operationId = "00000000-0000-4000-8000-000000000006";
+  const failure = new state.EvaluationApiHttpError(503);
+  state.api.mockRejectedValue(failure);
+
+  await expect(
+    createMaterialCandidate(
+      "batch1",
+      "component1",
+      inputCandidate,
+      operationId,
+    ),
+  ).rejects.toMatchObject({
+    name: MaterialCandidateWriteUnknown.name,
+    operationId,
+  });
 });
 
 it("treats a mismatched create response ID as unknown and retains the original ID", async () => {

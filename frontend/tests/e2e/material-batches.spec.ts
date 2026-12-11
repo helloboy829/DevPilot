@@ -172,6 +172,8 @@ test("material batches expose candidate metadata, explicit persistence, one-shot
   let contentOpens = 0;
   let receiptGets = 0;
   let candidateOperationId = "";
+  let rejectNextCandidateStatus: number | null = null;
+  let makeNextReceiptNotFound = false;
   mockLangGraphAPI(page, { threads: [] });
   await page.route("**/api/evaluation/material-batches?*", (route) =>
     route.fulfill({
@@ -283,6 +285,15 @@ test("material batches expose candidate metadata, explicit persistence, one-shot
       candidateOperationId = body.operation_id;
       expect(body.persist_content).toBe(true);
       expect(body.operation_id).toMatch(/^[0-9a-f-]{36}$/i);
+      if (rejectNextCandidateStatus !== null) {
+        const status = rejectNextCandidateStatus;
+        rejectNextCandidateStatus = null;
+        await route.fulfill({
+          status,
+          json: { detail: "candidate rejected" },
+        });
+        return;
+      }
       await route.fulfill({ status: 503, json: { detail: "unknown" } });
     },
   );
@@ -335,6 +346,11 @@ test("material batches expose candidate metadata, explicit persistence, one-shot
           status: 503,
           json: { detail: "receipt temporarily unavailable" },
         });
+        return;
+      }
+      if (makeNextReceiptNotFound) {
+        makeNextReceiptNotFound = false;
+        await route.fulfill({ status: 404, json: { detail: "not found" } });
         return;
       }
       await route.fulfill({
@@ -490,6 +506,70 @@ test("material batches expose candidate metadata, explicit persistence, one-shot
   ).toBeDisabled();
   expect(contentOpens).toBe(opensBeforeStorageFailure);
   expect(receiptGets).toBe(2);
+
+  await page.evaluate(() =>
+    sessionStorage.removeItem("fail-candidate-pending-storage"),
+  );
+  await page.reload();
+  await page
+    .getByRole("button", { name: "Open batch Synthetic intake" })
+    .click();
+  await page.getByRole("button", { name: "Load candidates" }).click();
+  await page.getByRole("button", { name: "Create input candidate" }).click();
+  const rejectedRows =
+    '[{"sample_id":"rejected","input":"KEEP_FOR_CORRECTION","source_ref":"page 1"}]';
+  await page.getByLabel("Rows JSON").fill(rejectedRows);
+  await page
+    .getByLabel("Source bindings JSON (at least one parsed source)")
+    .fill(
+      '[{"artifact_id":"source-1","artifact_sha256":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","parser_version":"material-parser.v1","source_locations":[{"page":1}]}]',
+    );
+  await page.getByLabel("Purpose").fill("rejected candidate fixture");
+  await page
+    .getByLabel("Retain until (ISO date/time)")
+    .fill("2027-01-01T00:00:00Z");
+  await page
+    .getByLabel(
+      "I explicitly confirm persisting this candidate content as a new revision.",
+    )
+    .check();
+  rejectNextCandidateStatus = 422;
+  await page
+    .getByRole("button", { name: "Confirm and save candidate" })
+    .click();
+  await expect(page.getByText(/rejected \(HTTP 422\)/)).toBeVisible();
+  await expect(page.getByLabel("Rows JSON")).toHaveValue(rejectedRows);
+  expect(candidateCreates).toBe(2);
+  expect(receiptGets).toBe(2);
+  const rejectedJournal = await page.evaluate(() =>
+    Object.entries(localStorage).filter(([key]) =>
+      key.startsWith("devpilot.material-candidate.pending.v1:"),
+    ),
+  );
+  expect(rejectedJournal).toEqual([]);
+
+  rejectNextCandidateStatus = 409;
+  makeNextReceiptNotFound = true;
+  await page
+    .getByRole("button", { name: "Confirm and save candidate" })
+    .click();
+  await expect(page.getByText(/rejected \(HTTP 409\)/)).toBeVisible();
+  await expect(page.getByLabel("Rows JSON")).toHaveValue(rejectedRows);
+  expect(candidateCreates).toBe(3);
+  expect(receiptGets).toBe(3);
+
+  rejectNextCandidateStatus = 409;
+  await page
+    .getByRole("button", { name: "Confirm and save candidate" })
+    .click();
+  await expect(
+    page.getByText(/Receipt found for the original operation ID/),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Candidate editor" }),
+  ).toHaveCount(0);
+  expect(candidateCreates).toBe(4);
+  expect(receiptGets).toBe(4);
 });
 
 test("material batches reconcile a delayed unknown candidate create after switching batches", async ({
