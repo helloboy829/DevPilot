@@ -14,7 +14,7 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from sqlalchemy import event, inspect, select, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.evaluation import schema, tables
@@ -288,9 +288,11 @@ async def assert_report_mutations_rejected(engine):
             tables.material_quality_reports.update().where(tables.material_quality_reports.c.id == "report-a").values(status="warning"),
             tables.material_quality_reports.delete().where(tables.material_quality_reports.c.id == "report-a"),
         ):
-            with pytest.raises(IntegrityError):
+            with pytest.raises(DBAPIError):
                 async with connection.begin_nested():
                     await connection.execute(statement)
+        status = await connection.scalar(select(tables.material_quality_reports.c.status).where(tables.material_quality_reports.c.id == "report-a"))
+        assert status == "pass"
         await connection.rollback()
 
 
