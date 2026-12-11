@@ -33,6 +33,24 @@ it("does not read or reflect an error body for bounded approval operations", asy
   expect(cancel).toHaveBeenCalledTimes(1);
   expect(mockedFetch).toHaveBeenCalledTimes(1);
 });
+it("preserves bounded HTTP status without parsing or echoing rejection bodies when requested", async () => {
+  const cancel = rs.fn(async () => undefined);
+  mockedFetch.mockResolvedValueOnce({
+    ok: false,
+    status: 422,
+    body: { cancel },
+    json: rs.fn(),
+    text: rs.fn(),
+  } as unknown as Response);
+
+  await expect(
+    evaluationApi("evaluation/material-candidates", {}, "POST", 16, {
+      preserveHttpStatus: true,
+    }),
+  ).rejects.toMatchObject({ name: "EvaluationApiHttpError", status: 422 });
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(mockedFetch).toHaveBeenCalledTimes(1);
+});
 it("bounds approval JSON by declared and streamed bytes and rejects invalid MIME", async () => {
   for (const response of [
     new Response("{}", { headers: { "Content-Type": "text/html" } }),

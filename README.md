@@ -1,6 +1,6 @@
 # DevPilot
 
-DevPilot 面向 AI 组件评测：整理授权数据、冻结请求/计划/标准、受控执行、人工复核，以及生成可追溯报告草稿。当前数据工作台支持人工 JSON/JSONL 导入、结构校验和自审冻结；项目外材料批次、多组件候选构建、归档与审核仍待开发。目标流程允许无参考答案用例执行并留存原生响应；金标对比指标缺少参考答案时不可用。详见[评测数据构建与执行工作流](docs/DevPilot_评测数据构建工作流.md)。
+DevPilot 面向 AI 组件评测：整理授权数据、冻结请求/计划/标准、受控执行、人工复核，以及生成可追溯报告草稿。当前数据工作台支持人工 JSON/JSONL 导入、结构校验和自审冻结；DAT-03A 项目外材料候选构建已合并，DAT-03B 审核、归档与冻结仍待开发。目标流程允许无参考答案用例执行并留存原生响应；金标对比指标缺少参考答案时不可用。详见[评测数据构建与执行工作流](docs/DevPilot_评测数据构建工作流.md)。
 
 [当前能力与运行状态](docs/DevPilot_Delivery_Status.md) · [完整模块文档](docs/README.md) · [架构与开发指南](AGENTS.md) · [上游底座说明](README_upstream.md)
 
@@ -53,7 +53,7 @@ The evaluation-first sidebar keeps stable Evaluation center and AI collaboration
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `/workspace/evaluations`          | Default evaluation-first landing page with real component inventory and explicit remaining capabilities                                                                                                                                                                         |
 | `/workspace/effectiveness-results` | Candidate results browser for explicit run/case reads, cursor paging, allowlisted filters, metadata-only details and separately granted response evidence; not yet pushed or deployed                                    |
-| `/workspace/datasets`             | Owner-scoped projects, manual QA import/review/freeze, existing-component links, immutable inventory-only submissions, frozen QA plans, revisioned human result review and the formal-approval panel; material understanding and candidate dataset construction remain planned |
+| `/workspace/datasets`             | Owner-scoped projects, manual QA import/review/freeze, existing-component links, immutable inventory-only submissions, frozen QA plans and the formal-approval panel; DAT-03A project-external candidate workflow is merged, while DAT-03B review/archive/freeze remains incomplete |
 | `/workspace/performance`          | Explicitly freeze bounded scenarios, create run ledgers, and explicitly browse owner-scoped ledgers with cursor paging and exact-ID GET reconciliation; ledger-only, no Worker dispatch or target load                                                                                         |
 | `/workspace/component-tests`      | Existing component registration/effect/performance prototype, plus paste/import/edit/send cURL and inspect/copy bounded responses                                                                                                                                              |
 | `/workspace/evaluation-schedules` | One-off/cron/timezone schedules, frozen bounded parameters, pause/resume/history; deterministic evaluation dispatch, not scheduled chat or push delivery                                                                                                                       |

@@ -45,6 +45,10 @@ NEW = {
     "evaluation_material_artifacts",
     "evaluation_material_artifact_components",
     "evaluation_material_preview_receipts",
+    "material_candidate_revisions",
+    "material_quality_reports",
+    "material_candidate_content_receipts",
+    "material_candidate_operations",
     t.performance_scenarios.name,
     t.performance_scenario_audit.name,
     t.performance_runs.name,
@@ -96,7 +100,7 @@ async def cycle(engine):
         async with engine.connect() as conn:
             names = set(await conn.run_sync(lambda c: inspect(c).get_table_names()))
             assert NEW.isdisjoint(names) if target == "eval_0013" else NEW.issubset(names)
-            assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == ("eval_0013" if target == "eval_0013" else "eval_0031")
+            assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == ("eval_0013" if target == "eval_0013" else "eval_0033")
             assert (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one() == "SYNTHETIC_HARNESS"
             if target == "head":
 
