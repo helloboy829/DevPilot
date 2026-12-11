@@ -36,6 +36,22 @@ from deerflow.runtime.runs.store.base import RunStore
 
 logger = logging.getLogger(__name__)
 
+
+def configure_evaluation_material_candidate_store(app: FastAPI) -> None:
+    """Install the encrypted DAT-03 candidate store, or leave it unavailable."""
+    from app.evaluation.material_candidate_store import (
+        CandidateArtifactStoreError,
+        MaterialCandidateArtifactStore,
+    )
+
+    try:
+        store = MaterialCandidateArtifactStore.from_environment()
+    except CandidateArtifactStoreError:
+        logger.warning("Evaluation material candidate storage configuration is invalid; candidate services are unavailable")
+        store = None
+    app.state.evaluation_material_candidate_store = store
+
+
 # Upper bound (seconds) for draining in-flight runs during shutdown, before the
 # AsyncExitStack tears down the checkpointer (and its connection pool). Kept
 # local to avoid an app -> deps -> app import cycle. This is a *separate* budget
@@ -432,6 +448,7 @@ async def langgraph_runtime(app: FastAPI, startup_config: AppConfig) -> AsyncGen
         app.state.evaluation_export_repo = None
         app.state.evaluation_external_qa_repo = None
         app.state.evaluation_material_repo = None
+        app.state.evaluation_material_candidate_repo = None
         from app.evaluation.material_artifact_store import MaterialArtifactStore
 
         try:
@@ -439,12 +456,17 @@ async def langgraph_runtime(app: FastAPI, startup_config: AppConfig) -> AsyncGen
         except ValueError:
             logger.exception("Material attachment storage configuration is invalid")
             raise RuntimeError("Material attachment storage configuration is invalid") from None
+        configure_evaluation_material_candidate_store(app)
         if sf is not None:
             from app.evaluation.repository import EvaluationRepository
             from app.evaluation.schema import upgrade_evaluation_schema
             from deerflow.persistence.engine import get_engine
 
             await upgrade_evaluation_schema(get_engine(), postgres_schema=config.database.postgres_schema if config.database.backend == "postgres" else "")
+            if app.state.evaluation_material_candidate_store is not None:
+                from app.evaluation.material_candidate_repository import MaterialCandidateRepository
+
+                app.state.evaluation_material_candidate_repo = MaterialCandidateRepository(sf, app.state.evaluation_material_candidate_store)
             app.state.evaluation_repo = EvaluationRepository(sf)
             from app.evaluation.authorized_exports import ExportPolicy, ExportRepository
 

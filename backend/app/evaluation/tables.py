@@ -837,6 +837,7 @@ material_batches = Table(
     CheckConstraint("component_count BETWEEN 1 AND 10000", name="ck_evaluation_material_batch_component_count"),
     CheckConstraint("length(owner_id) BETWEEN 1 AND 64", name="ck_evaluation_material_batch_owner"),
     Index("ix_evaluation_material_batch_owner_created", "owner_id", "created_at", "id"),
+    Index("uq_evaluation_material_batch_id_owner", "id", "owner_id", unique=True),
 )
 material_components = Table(
     "evaluation_material_components",
@@ -1174,4 +1175,211 @@ performance_evidence_access_grants = Table(
     CheckConstraint("created_at_ms > 0 AND expires_at_ms > created_at_ms AND expires_at_ms - created_at_ms <= 300000", name="ck_evaluation_performance_evidence_grant_expiry"),
     CheckConstraint("consumed_at_ms IS NULL OR consumed_at_ms >= created_at_ms", name="ck_evaluation_performance_evidence_grant_consumed"),
     CheckConstraint("revoked_at_ms IS NULL OR revoked_at_ms >= created_at_ms", name="ck_evaluation_performance_evidence_grant_revoked"),
+)
+
+# DAT-03A bodies and versioned locator manifests live only in authenticated encrypted artifacts.
+# Candidate rows contain hashes, key/artifact references, and other safe metadata only.
+material_candidate_revisions = Table(
+    "material_candidate_revisions",
+    metadata,
+    Column("id", String(32), primary_key=True),
+    Column("batch_id", String(32), nullable=False),
+    Column("component_id", String(80), nullable=False),
+    Column("candidate_kind", String(16), nullable=False),
+    Column("revision", Integer, nullable=False),
+    Column("operation_id", String(36), nullable=False, unique=True),
+    Column("owner_id", String(64), nullable=False),
+    Column("artifact_id", String(64), nullable=False),
+    Column("content_sha256", String(64), nullable=False),
+    Column("size_bytes", BigInteger, nullable=False),
+    Column("key_version", String(64), nullable=False),
+    Column("source_manifest_version", Integer, nullable=False),
+    Column("source_manifest_sha256", String(64), nullable=False),
+    Column("authorization_basis", String(32), nullable=False),
+    Column("purpose", String(500), nullable=False),
+    Column("sensitivity", String(16), nullable=False),
+    Column("retention_until", String(40), nullable=False),
+    Column("actor_id", String(64), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    Column("linked_input_candidate_id", String(32)),
+    Column("linked_input_kind", String(16)),
+    Column("linked_input_revision", Integer),
+    Column("linked_input_sha256", String(64)),
+    UniqueConstraint("batch_id", "component_id", "candidate_kind", "revision", name="uq_material_candidate_revision_scope"),
+    UniqueConstraint("batch_id", "id", name="uq_material_candidate_batch_id"),
+    UniqueConstraint("id", "owner_id", name="uq_material_candidate_id_owner"),
+    UniqueConstraint("id", "revision", name="uq_material_candidate_id_revision"),
+    UniqueConstraint("id", "content_sha256", name="uq_material_candidate_id_content_sha256"),
+    UniqueConstraint("batch_id", "component_id", "candidate_kind", "id", "revision", "content_sha256", "linked_input_sha256", name="uq_material_candidate_report_binding"),
+    UniqueConstraint("batch_id", "component_id", "candidate_kind", "id", "revision", "content_sha256", name="uq_material_candidate_input_fk"),
+    UniqueConstraint("id", "revision", "content_sha256", "candidate_kind", "linked_input_sha256", name="uq_material_candidate_report_fk"),
+    ForeignKeyConstraint(
+        ["batch_id", "component_id", "linked_input_kind", "linked_input_candidate_id", "linked_input_revision", "linked_input_sha256"],
+        [
+            "material_candidate_revisions.batch_id",
+            "material_candidate_revisions.component_id",
+            "material_candidate_revisions.candidate_kind",
+            "material_candidate_revisions.id",
+            "material_candidate_revisions.revision",
+            "material_candidate_revisions.content_sha256",
+        ],
+        ondelete="RESTRICT",
+        name="fk_material_candidate_linked_input_revision",
+    ),
+    ForeignKeyConstraint(
+        ["batch_id", "owner_id"],
+        ["evaluation_material_batches.id", "evaluation_material_batches.owner_id"],
+        ondelete="CASCADE",
+        name="fk_material_candidate_batch_owner",
+    ),
+    ForeignKeyConstraint(
+        ["batch_id", "component_id"],
+        ["evaluation_material_components.batch_id", "evaluation_material_components.component_id"],
+        ondelete="CASCADE",
+    ),
+    CheckConstraint("candidate_kind IN ('input','reference')", name="ck_material_candidate_kind"),
+    CheckConstraint("revision > 0", name="ck_material_candidate_revision_positive"),
+    CheckConstraint(
+        "length(artifact_id) = 37 AND "
+        "substr(artifact_id, 1, 5) = 'cand_' AND "
+        "lower(artifact_id) = artifact_id AND "
+        "length("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "replace("
+        "substr(artifact_id, 6, 32)"
+        ", '0', '')"
+        ", '1', '')"
+        ", '2', '')"
+        ", '3', '')"
+        ", '4', '')"
+        ", '5', '')"
+        ", '6', '')"
+        ", '7', '')"
+        ", '8', '')"
+        ", '9', '')"
+        ", 'a', '')"
+        ", 'b', '')"
+        ", 'c', '')"
+        ", 'd', '')"
+        ", 'e', '')"
+        ", 'f', '')"
+        ") = 0",
+        name="ck_material_candidate_artifact_id",
+    ),
+    CheckConstraint("length(operation_id) = 36", name="ck_material_candidate_operation_id"),
+    CheckConstraint("length(owner_id) BETWEEN 1 AND 64", name="ck_material_candidate_owner"),
+    CheckConstraint("length(content_sha256) = 64 AND content_sha256 = lower(content_sha256)", name="ck_material_candidate_content_hash"),
+    CheckConstraint("size_bytes BETWEEN 0 AND 104857600", name="ck_material_candidate_size"),
+    CheckConstraint("length(key_version) BETWEEN 1 AND 64", name="ck_material_candidate_key_version"),
+    CheckConstraint("source_manifest_version > 0", name="ck_material_candidate_manifest_version"),
+    CheckConstraint("length(source_manifest_sha256) = 64 AND source_manifest_sha256 = lower(source_manifest_sha256)", name="ck_material_candidate_manifest_hash"),
+    CheckConstraint("authorization_basis IN ('user_provided','public_domain','license','contract','explicit_consent')", name="ck_material_candidate_authorization"),
+    CheckConstraint("sensitivity IN ('public','internal','confidential','restricted')", name="ck_material_candidate_sensitivity"),
+    CheckConstraint(
+        "(candidate_kind = 'input' AND linked_input_candidate_id IS NULL AND linked_input_kind IS NULL AND linked_input_revision IS NULL AND linked_input_sha256 IS NULL) OR "
+        "(candidate_kind = 'reference' AND linked_input_candidate_id IS NOT NULL AND linked_input_kind = 'input' AND linked_input_revision > 0 AND length(linked_input_sha256) = 64 AND linked_input_sha256 = lower(linked_input_sha256))",
+        name="ck_material_candidate_input_link",
+    ),
+)
+Index("ix_material_candidate_component_kind_revision", material_candidate_revisions.c.batch_id, material_candidate_revisions.c.component_id, material_candidate_revisions.c.candidate_kind, material_candidate_revisions.c.revision)
+
+material_quality_reports = Table(
+    "material_quality_reports",
+    metadata,
+    Column("id", String(32), primary_key=True),
+    Column("candidate_revision_id", String(32), nullable=False),
+    Column("candidate_revision", Integer, nullable=False),
+    Column("candidate_content_sha256", String(64), nullable=False),
+    Column("candidate_kind", String(16), nullable=False),
+    Column("linked_input_sha256", String(64)),
+    Column("rules_version", String(64), nullable=False),
+    Column("report_sha256", String(64), nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("issue_codes", JSON, nullable=False),
+    Column("actor_id", String(64), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    UniqueConstraint("candidate_revision_id", "rules_version", name="uq_material_quality_candidate_rules"),
+    ForeignKeyConstraint(
+        ["candidate_revision_id", "candidate_content_sha256"],
+        ["material_candidate_revisions.id", "material_candidate_revisions.content_sha256"],
+        ondelete="CASCADE",
+        name="fk_material_quality_candidate_content",
+    ),
+    ForeignKeyConstraint(
+        ["candidate_revision_id", "candidate_revision", "candidate_content_sha256", "candidate_kind", "linked_input_sha256"],
+        ["material_candidate_revisions.id", "material_candidate_revisions.revision", "material_candidate_revisions.content_sha256", "material_candidate_revisions.candidate_kind", "material_candidate_revisions.linked_input_sha256"],
+        ondelete="CASCADE",
+    ),
+    CheckConstraint("candidate_revision > 0", name="ck_material_quality_candidate_revision"),
+    CheckConstraint("(candidate_kind = 'input' AND linked_input_sha256 IS NULL) OR (candidate_kind = 'reference' AND linked_input_sha256 IS NOT NULL)", name="ck_material_quality_input_binding"),
+    CheckConstraint("length(candidate_content_sha256) = 64 AND candidate_content_sha256 = lower(candidate_content_sha256)", name="ck_material_quality_candidate_content_hash"),
+    CheckConstraint("linked_input_sha256 IS NULL OR (length(linked_input_sha256) = 64 AND linked_input_sha256 = lower(linked_input_sha256))", name="ck_material_quality_input_hash"),
+    CheckConstraint("length(rules_version) BETWEEN 1 AND 64", name="ck_material_quality_rules_version"),
+    CheckConstraint("length(report_sha256) = 64 AND report_sha256 = lower(report_sha256)", name="ck_material_quality_report_hash"),
+    CheckConstraint("status IN ('pass','warning','blocked')", name="ck_material_quality_status"),
+)
+Index("ix_material_quality_candidate_created", material_quality_reports.c.candidate_revision_id, material_quality_reports.c.created_at)
+
+material_candidate_content_receipts = Table(
+    "material_candidate_content_receipts",
+    metadata,
+    Column("operation_id", String(36), primary_key=True),
+    Column("candidate_revision_id", String(32), nullable=False),
+    Column("owner_id", String(64), nullable=False),
+    Column("content_sha256", String(64), nullable=False),
+    Column("actor_id", String(64), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    ForeignKeyConstraint(
+        ["candidate_revision_id", "owner_id"],
+        ["material_candidate_revisions.id", "material_candidate_revisions.owner_id"],
+        ondelete="CASCADE",
+    ),
+    CheckConstraint("length(operation_id) = 36", name="ck_material_candidate_receipt_operation"),
+    CheckConstraint("length(owner_id) BETWEEN 1 AND 64", name="ck_material_candidate_receipt_owner"),
+    CheckConstraint("length(content_sha256) = 64 AND content_sha256 = lower(content_sha256)", name="ck_material_candidate_receipt_hash"),
+)
+Index("ix_material_candidate_receipt_candidate_created", material_candidate_content_receipts.c.candidate_revision_id, material_candidate_content_receipts.c.created_at)
+
+material_candidate_operations = Table(
+    "material_candidate_operations",
+    metadata,
+    Column("operation_id", String(36), primary_key=True),
+    Column("operation_kind", String(24), nullable=False),
+    Column("owner_id", String(64), nullable=False),
+    Column("candidate_create_operation_id", String(36)),
+    Column("content_open_operation_id", String(36)),
+    UniqueConstraint("candidate_create_operation_id", name="uq_material_candidate_operation_create_ref"),
+    UniqueConstraint("content_open_operation_id", name="uq_material_candidate_operation_open_ref"),
+    ForeignKeyConstraint(
+        ["candidate_create_operation_id"],
+        ["material_candidate_revisions.operation_id"],
+        ondelete="CASCADE",
+        name="fk_material_candidate_operation_create",
+    ),
+    ForeignKeyConstraint(
+        ["content_open_operation_id"],
+        ["material_candidate_content_receipts.operation_id"],
+        ondelete="CASCADE",
+        name="fk_material_candidate_operation_open",
+    ),
+    CheckConstraint(
+        "(operation_kind = 'candidate_create' AND candidate_create_operation_id = operation_id AND content_open_operation_id IS NULL) OR "
+        "(operation_kind = 'content_open' AND content_open_operation_id = operation_id AND candidate_create_operation_id IS NULL)",
+        name="ck_material_candidate_operation_kind_reference",
+    ),
+    CheckConstraint("length(owner_id) BETWEEN 1 AND 64", name="ck_material_candidate_operation_owner"),
 )

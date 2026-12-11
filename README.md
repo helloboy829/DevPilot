@@ -1,6 +1,6 @@
 # DevPilot
 
-DevPilot 面向 AI 组件评测：整理授权数据、冻结请求/计划/标准、受控执行、人工复核，以及生成可追溯报告草稿。当前数据工作台支持人工 JSON/JSONL 导入、结构校验和自审冻结；项目外材料批次、多组件候选构建、归档与审核仍待开发。目标流程允许无参考答案用例执行并留存原生响应；金标对比指标缺少参考答案时不可用。详见[评测数据构建与执行工作流](docs/DevPilot_评测数据构建工作流.md)。
+DevPilot 面向 AI 组件评测：整理授权数据、冻结请求/计划/标准、受控执行、人工复核，以及生成可追溯报告草稿。当前数据工作台支持人工 JSON/JSONL 导入、结构校验和自审冻结；项目外材料批次、多组件候选构建与确定性质量检查已在隔离候选分支实现（未合并/部署），归档与审核仍待开发。目标流程允许无参考答案用例执行并留存原生响应；金标对比指标缺少参考答案时不可用。详见[评测数据构建与执行工作流](docs/DevPilot_评测数据构建工作流.md)。
 
 [当前能力与运行状态](docs/DevPilot_Delivery_Status.md) · [完整模块文档](docs/README.md) · [架构与开发指南](AGENTS.md) · [上游底座说明](README_upstream.md)
 
@@ -37,7 +37,7 @@ make docker-start        # 开发 Compose，非现有生产环境升级命令
 
 宿主开发另需 Python **3.12**、uv、Node/pnpm 与 nginx，以及可访问的 PostgreSQL 和私有 `DATABASE_URL`。后端驱动由根目录 `make install` 默认安装；后端测试使用 `cd backend` 后 `uv sync --frozen --group dev --extra postgres`、`make test-blocking-io`、`make test`；`blockbuster` 已在 dev 锁内，须用项目 venv。安装细节见[安装指南](Install.md)和[贡献指南](CONTRIBUTING.md)。
 
-English: Docker development is the recommended new-machine path. Configure private model credentials separately, then open the loopback entry at port 2026. Candidate code and report drafts do not imply deployment, QA execution authorization or formal approval.
+English: Docker development is the recommended new-machine path. Configure private model credentials separately, then open the loopback entry at port 2026. The project-external material candidate workflow is currently an unmerged/un-deployed branch; candidate code and report drafts do not imply deployment, QA execution authorization or formal approval.
 
 候选升级前可先运行[合成 SQLite 升级与恢复演练](docs/DevPilot_Candidate_Upgrade_Recovery.md)，核验 WAL 在线备份、历史数据和独立还原；它不操作业务数据库，也不代替实际升级验收。
 
@@ -53,7 +53,7 @@ The evaluation-first sidebar keeps stable Evaluation center and AI collaboration
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `/workspace/evaluations`          | Default evaluation-first landing page with real component inventory and explicit remaining capabilities                                                                                                                                                                         |
 | `/workspace/effectiveness-results` | Candidate results browser for explicit run/case reads, cursor paging, allowlisted filters, metadata-only details and separately granted response evidence; not yet pushed or deployed                                    |
-| `/workspace/datasets`             | Owner-scoped projects, manual QA import/review/freeze, existing-component links, immutable inventory-only submissions, frozen QA plans, revisioned human result review and the formal-approval panel; material understanding and candidate dataset construction remain planned |
+| `/workspace/datasets`             | Owner-scoped projects, manual QA import/review/freeze, existing-component links, immutable inventory-only submissions, frozen QA plans, revisioned human result review and the formal-approval panel; project-external material candidate construction is in an unmerged/un-deployed branch, while archive/review remain planned |
 | `/workspace/component-tests`      | Existing component registration/effect/performance prototype, plus paste/import/edit/send cURL and inspect/copy bounded responses                                                                                                                                              |
 | `/workspace/evaluation-schedules` | One-off/cron/timezone schedules, frozen bounded parameters, pause/resume/history; deterministic evaluation dispatch, not scheduled chat or push delivery                                                                                                                       |
 | `/workspace/retests`              | Immutable same-benchmark comparisons of fully reviewed effectiveness runs; explicit paired evidence reads, no automatic execution or acceptance                                                                                                                                |

@@ -34,6 +34,9 @@ Compose 入口默认发布到 127.0.0.1；Gateway 的容器内 0.0.0.0 不是对
 私网组件通过管理员维护域名/端口/网段允许列表；拒绝 metadata/link-local/回环等未批准目标，DNS 校验绑定连接地址，重试/重定向再次应用策略。网络侧 egress 防线配合应用层，不用 URL 字符串黑名单替代。
 TLS 默认验证，企业自签证书通过受信 CA 配置；遗留 HTTP-only 组件需显式风险豁免与网络隔离，不能全局 verify=False。
 密钥服务或加密存储的主密钥不与密文放同库，日志脱敏并轮换。上传限额、恶意文件/解压炸弹隔离、artifact 路径校验与下载权限。LocalSandbox 不是强隔离边界，不为评测默认开启 host bash。
+DAT-03 候选 artifact（当前为未接入 API 的候选存储实现）仅在同时配置 `DEVPILOT_MATERIAL_CANDIDATE_DIR` 与 `DEVPILOT_MATERIAL_CANDIDATE_ENCRYPTION_KEY` 时可用；任一缺失或配置无效均使候选服务保持不可用，不得降级为明文存储。候选密钥是独立的 256-bit AES key，可在受控环境用 `python -c "import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode('ascii'))"` 生成；只通过受控 secret manager/部署环境注入，不写入 `config.yaml`、仓库、日志或普通备份。运行账号应对候选目录有最小读写权限。
+
+备份时将数据库中的候选元数据与加密 artifact 数据作为一致性恢复单元，并在独立密钥系统中保留对应密钥及恢复权限；不得只恢复数据库或密文。当前候选 store 使用单一活动密钥，直接替换密钥会使旧 artifact 无法解密。轮换前必须有经验证的旧密钥保留与逐版本解密/重加密迁移方案；迁移和恢复演练未完成前，不得删除或覆盖旧密钥。数据库只保存 artifact 引用/hash/size/key version 与 source-manifest version/digest；完整候选行及版本化 locator manifest 只存在于 AES-GCM 认证密文中。
 
 ## 5. 配额、故障与应急
 

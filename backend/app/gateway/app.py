@@ -711,6 +711,7 @@ This gateway provides runtime endpoints for agent runs plus custom endpoints for
     app.include_router(reports.router)
     from app.gateway.routers import (
         evaluation_approval_requests,
+        evaluation_candidates,
         evaluation_exports,
         evaluation_external_qa,
         evaluation_materials,
@@ -725,6 +726,7 @@ This gateway provides runtime endpoints for agent runs plus custom endpoints for
 
     app.include_router(evaluation_projects.router)
     app.include_router(evaluation_materials.router)
+    app.include_router(evaluation_candidates.router)
     app.include_router(evaluation_approval_requests.router)
     app.include_router(evaluation_approval_requests.project_router)
     app.include_router(evaluation_exports.router)

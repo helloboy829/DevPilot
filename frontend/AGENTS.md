@@ -1,5 +1,9 @@
 # AGENTS.md
 
+## DAT-03A pending receipt recovery (2026-12-11; isolated candidate branch)
+
+For material candidate-create and one-shot content-open requests, persist the caller-generated operation UUID and operation kind in an account-keyed `localStorage` journal **before** sending the POST. Store no candidate rows, reference answers, source excerpts, request body, or plaintext. Reload restores entries as unresolved but never auto-fetches or retries; only an explicit user action may GET the exact original operation ID, and removal requires both ID and operation-kind match. If storage is unavailable/corrupt/full, block candidate/content writes and retain any existing ID; reject duplicate operation UUIDs and fail closed on kind collisions. For bounded candidate-create responses, deterministic non-retryable 4xx (except 408/425/429) are rejections, not unknown writes; keep the editor body and only clear the pre-write ID after confirmed rejection. Because 409 may also mean the POST committed under the same UUID, explicitly GET that exact UUID: matching `candidate_create` receipt confirms the write, 404 confirms no owner-scoped receipt, and any other result stays unresolved. Network/5xx/invalid-success responses remain unknown and GET-only; never replay a write. Quality notices must render the returned `pass`/`warning`/`blocked` state and never equate it with human approval. This candidate branch is not merged or deployed; see the delivery status.
+
 ## 当前本机运行（2026-11-17）
 
 当前 `deer-flow` 栈已按用户要求重建至 `b9a2f8d` / `eval_0016`。前端重新生产构建、559 项源码与配置指纹、原环境/挂载及登录入口核验通过；完整业务运行验收仍开放。下方各日期的未部署/旧运行版本段落保留历史范围，不能覆盖[当前交付状态](../docs/DevPilot_Delivery_Status.md)。运行时继续只启动预编译 Node 服务，执行与调度保持关闭。
