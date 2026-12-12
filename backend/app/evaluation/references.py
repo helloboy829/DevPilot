@@ -1,0 +1,87 @@
+"""DAT-02 reference lifecycle models and canonical snapshot hashes."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Iterable
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.evaluation.datasets import QASample, dataset_hash
+
+ReferenceStatus = Literal["not_provided", "candidate", "approved", "rejected", "revoked"]
+_HASH = r"^[0-9a-f]{64}$"
+_MAX_REFERENCE_TEXT = 10_000
+_MAX_REFERENCE_BYTES = 1_048_576
+
+
+class _StrictDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, hide_input_in_errors=True)
+
+
+class ReferenceContentInput(_StrictDTO):
+    plain_text: str | None = Field(default=None, min_length=1, max_length=_MAX_REFERENCE_TEXT)
+    artifact_id: str | None = Field(default=None, min_length=1, max_length=128)
+    artifact_sha256: str | None = Field(default=None, pattern=_HASH)
+    artifact_size_bytes: int | None = Field(default=None, ge=1, le=_MAX_REFERENCE_BYTES)
+
+    @model_validator(mode="after")
+    def validate_exactly_one_storage_form(self) -> ReferenceContentInput:
+        has_text = self.plain_text is not None
+        has_artifact = self.artifact_id is not None or self.artifact_sha256 is not None or self.artifact_size_bytes is not None
+        if has_text == has_artifact:
+            raise ValueError("exactly one reference content storage form is required")
+        if has_artifact and (self.artifact_id is None or self.artifact_sha256 is None or self.artifact_size_bytes is None):
+            raise ValueError("artifact reference requires id, sha256 and size")
+        return self
+
+
+class ReferenceSetItem(_StrictDTO):
+    sample_id: str = Field(min_length=1, max_length=80)
+    reference_revision_id: str | None = Field(default=None, min_length=1, max_length=64)
+    status: ReferenceStatus
+    content_sha256: str | None = Field(default=None, pattern=_HASH)
+
+    @model_validator(mode="after")
+    def validate_status_binding(self) -> ReferenceSetItem:
+        if self.status == "not_provided":
+            if self.reference_revision_id is not None or self.content_sha256 is not None:
+                raise ValueError("not_provided cannot bind a reference revision")
+        elif self.reference_revision_id is None or self.content_sha256 is None:
+            raise ValueError("reference status requires revision and content hash")
+        return self
+
+
+def _canonical_hash(value: Any) -> str:
+    encoded = json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def legacy_dataset_hash(source: dict, purpose: str, samples: list[QASample]) -> str:
+    """Return the unchanged v1 hash, including expected/reference text."""
+    return dataset_hash(source, purpose, samples)
+
+
+def input_snapshot_hash(samples: Iterable[QASample]) -> str:
+    """Hash only input/provenance fields; reference text cannot affect this digest."""
+    snapshot = {
+        "schema": "qa-input-snapshot.v2",
+        "samples": sorted(
+            [sample.model_dump(exclude={"expected"}) for sample in samples],
+            key=lambda sample: sample["sample_id"],
+        ),
+    }
+    return _canonical_hash(snapshot)
+
+
+def reference_revision_hash(document: dict) -> str:
+    """Hash the exact immutable reference revision metadata, not mutable database state."""
+    return _canonical_hash(document)
+
+
+def reference_set_hash(items: Iterable[ReferenceSetItem]) -> str:
+    """Hash a deterministic case-to-reference snapshot, independent of item order."""
+    normalized = [ReferenceSetItem.model_validate(item).model_dump(mode="json") for item in items]
+    return _canonical_hash({"schema": "qa-reference-set.v2", "items": sorted(normalized, key=lambda item: item["sample_id"])})
