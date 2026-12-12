@@ -80,7 +80,7 @@ component_tests 与 component_test_runs 位于 backend/packages/harness/deerflow
 | eval_events / eval_outbox                 | aggregate_id、seq、event_type、payload、delivery_status；unique(aggregate_id,seq)                                                                             |
 | eval_idempotency_keys                     | actor/route/key、request_hash、response_resource_id、expires_at；unique(scope,key)                                                                            |
 
-当前 eval_0001 的 `evaluation_references.expected` 为非空；工作区 DAT-02 候选允许缺省，但仍沿用单一 dataset content hash，未实现本节的 reference set/revision/approval 关系。目标迁移采用 additive schema：新输入版本生成不含 expected 的 `input_hash`，reference set 独立 revision/hash，plan 显式固定两个可选快照；旧 `evaluation_references`、既有 dataset/plan/run hash 不原地改写或自动批准。旧数据的 v1 解释与 v2 评估准入由[数据集与指标规范](DevPilot_数据集与指标规范.md)定义。Reference 字段可由受控 artifact 引用或受保护 payload 实现，物理存储必须保留 hash/sensitivity 且不得在普通 DTO/log 中泄露明文。材料批次/源附件/组件候选/组件适用范围也用新增表及外键逐步迁移，不以 JSON 字段代替 owner/project/component 约束。
+当前 eval_0001 的 `evaluation_references.expected` 为非空；当前 main 源码 DAT-02 路径允许 expected 缺省，但仍沿用单一 dataset content hash，未实现本节的 reference set/revision/approval 关系。目标迁移采用 additive schema：新输入版本生成不含 expected 的 `input_hash`，reference set 独立 revision/hash，plan 显式固定两个可选快照；旧 `evaluation_references`、既有 dataset/plan/run hash 不原地改写或自动批准。旧数据的 v1 解释与 v2 评估准入由[数据集与指标规范](DevPilot_数据集与指标规范.md)定义。Reference 字段可由受控 artifact 引用或受保护 payload 实现，物理存储必须保留 hash/sensitivity 且不得在普通 DTO/log 中泄露明文。材料批次/源附件/组件候选/组件适用范围也用新增表及外键逐步迁移，不以 JSON 字段代替 owner/project/component 约束。
 
 report.status 为 draft/in_review/approved/published/retired；知识 status 为 candidate/in_review/published/retired。与运行 verdict 不混用。Job 为 queued/running/completed/failed/cancelled/interrupted，取消意图另存；Run 使用规范的完整状态含 cancelling。
 
