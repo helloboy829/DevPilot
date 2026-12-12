@@ -48,18 +48,21 @@ def test_input_snapshot_hash_excludes_reference_and_is_order_independent():
     assert input_snapshot_hash(with_reference) == input_snapshot_hash(list(reversed(with_reference)))
 
 
-def test_reference_revision_hash_binds_exact_revision_status_and_content_hash():
-    approved = {
-        "schema": "qa-reference-revision.v2",
+def test_reference_revision_hash_binds_immutable_content_not_lifecycle_decision():
+    revision = {
+        "schema_version": "qa-reference-revision.v2",
         "reference_revision_id": "ref-rev-1",
         "sample_id": "q1",
         "input_revision_id": "input-rev-1",
-        "status": "approved",
+        "revision": 1,
         "content_sha256": "a" * 64,
+        "content_bytes": 7,
+        "artifact_id": "ref-artifact-1",
+        "source_sha256": "b" * 64,
     }
-    rejected = {**approved, "status": "rejected"}
 
-    assert reference_revision_hash(approved) != reference_revision_hash(rejected)
+    assert reference_revision_hash(revision) == reference_revision_hash(dict(revision))
+    assert reference_revision_hash(revision) != reference_revision_hash({**revision, "revision": 2})
 
 
 def test_reference_set_hash_is_order_independent_but_binds_status_and_hash():

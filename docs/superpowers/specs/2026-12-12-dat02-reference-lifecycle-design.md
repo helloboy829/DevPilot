@@ -1,7 +1,7 @@
 # DAT-02 Reference Lifecycle and Dual-Snapshot Contract
 
 **Date:** 2026-12-12
-**Status:** Design candidate for review; no schema or runtime implementation in this change
+**Status:** Revised design for user review; schema/runtime implementation is paused until this storage revision is approved
 **Scope:** Optional reference/expected data, immutable input/reference snapshots, approval/revocation semantics, legacy hash compatibility, and authorization boundaries.
 
 ## 1. Goal
@@ -20,18 +20,13 @@ The target contract below describes new v2 behavior. Until the v2 migration and 
 
 ### 3.1 Input snapshot
 
-An immutable version of the case inputs and provenance. Its canonical `input_hash` covers at least:
+An immutable version of the case inputs and provenance, persisted as one immutable revision row plus one immutable `evaluation_input_revision_samples` row per case. The revision row contains its ID, project/dataset IDs, source draft revision, schema version, `input_hash`, sample count, creator, and creation time. A sample row contains `input_revision_id`, `project_id`, `sample_id`, and the v2 input fields `input`, `source_ref`, and `slice_tag`; these fields match the current `QASample` contract after excluding `expected`. Its primary key is `(input_revision_id, sample_id)`, it has a unique key `(input_revision_id, project_id, sample_id)`, and a composite FK binds `(input_revision_id, project_id)` to the owning input revision. Consumers resolve v2 case content only by the pinned `input_revision_id`, never through mutable legacy `evaluation_samples`.
 
-- case/sample ID;
-- task type and input payload;
-- source references;
-- split/slice and other input-only labels required by the dataset contract.
-
-It must not include reference text, reference status, reference revision, or reference hash.
+For v2, `input_hash` is SHA-256 over UTF-8 JSON with `ensure_ascii=true`, sorted object keys, compact separators `(',', ':')`, top-level `{"schema":"qa-input-snapshot.v2","samples":[...]}`, and sample objects sorted by `sample_id`. Each sample object contains exactly `sample_id`, `input`, `source_ref`, and `slice_tag`. It must not include `expected`, reference text, status, revision, or reference hash. A schema change requires a new schema identifier, not a silent canonicalization change.
 
 ### 3.2 Reference revision
 
-An immutable revision for one case or a frozen reference set. A revision contains either an approved/proposed reference representation or an explicit `not_provided` state. Every content revision has a canonical content hash; changing text, source binding, or reference semantics creates a new revision and never overwrites an earlier revision.
+An immutable content revision for one case. A row exists only when content exists; it binds to an exact input sample by `(input_revision_id, project_id, sample_id)` and stores revision ID/number, canonical content SHA-256 and byte count, protected artifact ID, source SHA-256, creator, and creation time—never plaintext or lifecycle status. `not_provided` is represented by no revision row and an explicit `not_provided` item in a reference-set snapshot. The canonical `qa-reference-revision.v2` hash covers only these immutable identity/content/source fields, never approval/rejection/revocation status or decision metadata. Changing text or source binding creates a new revision and never overwrites an earlier revision.
 
 The reference lifecycle is:
 
@@ -40,21 +35,21 @@ The reference lifecycle is:
 - `approved`: a review decision binds this exact revision and content hash;
 - `rejected`: this revision is explicitly rejected and is not eligible for gold/reference metrics.
 
-Approval and rejection are append-only decisions. Revocation of a prior approval is also an append-only decision/event and does not mutate the approved revision or erase its historical decision.
+Approval and rejection are append-only decisions. The effective projection is `candidate` when no decision exists, `approved` or `rejected` after the corresponding decision, and `revoked` after a valid revocation of an approved revision. Revocation is an append-only decision/event and does not mutate the revision or erase its historical approval.
 
 ### 3.3 Reference-set snapshot
 
-A plan-bindable immutable projection of case IDs, reference revision IDs, statuses, and canonical hashes. Its `reference_set_hash` covers the case-to-revision/status bindings and hashes, not mutable current rows. A set may be absent when the plan does not require reference-based evaluation.
+A plan-bindable immutable projection with exactly one item per input sample. Each item contains `sample_id`, the status captured when the set was created (`not_provided`, `candidate`, `approved`, or `rejected`), nullable reference revision ID, and nullable content hash. `not_provided` requires null revision/hash; all content-backed states require both. `revoked` is never written into this immutable snapshot: it is a current status overlay derived from the later append-only revocation decision. Each non-null revision binds through a composite foreign key to an input sample with the exact `(input_revision_id, project_id, sample_id)`. The `reference_set_hash` uses canonical `qa-reference-set.v2` JSON, sorted by `sample_id`, and covers the captured item fields. It is an immutable historical snapshot, not current authorization: every new plan/run/evaluation must separately check the latest append-only decision projection for each bound revision. A set may be absent when reference-based evaluation is not required.
 
 ## 4. Dual-snapshot binding
 
-A new v2 frozen dataset/plan/run binding contains:
+A v2 freeze runs in one database transaction: lock/read the project-owned dataset and exact draft revision, verify the submitted revision/hash and sample count against the current draft rows, insert the immutable input revision, copy all canonical input fields into immutable sample rows, recompute `input_hash` from the rows being inserted, and commit only if it equals the validated draft snapshot hash. Any mismatch or partial insert rolls back the entire freeze. A uniqueness constraint prevents duplicate revision identity for the same dataset/source revision. The revision records the source dataset ID/revision for provenance, but v2 consumers read only immutable revision sample rows. Updating the source draft later cannot change or delete frozen rows; it creates a different draft revision. A new v2 plan/run binding contains:
 
-1. the input dataset ID, revision, and `input_hash`;
+1. the input dataset ID, input revision ID/revision, and `input_hash`;
 2. an optional reference-set ID, revision, and `reference_set_hash`;
 3. the existing request/component/plan identity and frozen denominator.
 
-A plan that does not use reference-based metrics may omit the reference-set binding. A plan that declares a reference-dependent metric must bind a reference set and must validate that every required case has an `approved` reference at freeze time.
+A plan that does not use reference-based metrics may omit the reference-set binding. A plan that declares a reference-dependent metric must bind a reference set and must validate that every required case has an `approved` reference at plan freeze and again before run creation/evaluation. Any intervening revocation blocks new use without changing the frozen plan/run history.
 
 The frozen denominator is independent of reference availability. Missing, candidate, rejected, or revoked references must never silently remove cases from the denominator.
 
@@ -68,15 +63,15 @@ Historical v1 `expected` rows without independent approval evidence are not auto
 
 ### 5.2 Revocation
 
-Revocation creates an append-only event/decision tied to the exact previously approved revision/hash. It does not delete or rewrite the revision, approval event, dataset hash, plan, run, evidence, or already-produced metric projection.
+Revocation creates an append-only event/decision tied to the exact previously approved revision/hash. It does not delete or rewrite the revision, approval event, dataset hash, plan, run, evidence, or already-produced metric projection. A separate append-only reference-access audit records every body reveal with actor, purpose, operation ID, timestamp, and exact reference revision/hash.
 
 After revocation:
 
-- the revoked revision is not eligible for new plan creation, new run creation, new evaluation, or new reference-based metric computation;
-- a new reference revision must be created and approved before it can be used again;
-- historical plans, runs, evidence, and metrics retain their original revision/hash binding for audit and reproducibility;
-- historical metadata may expose that a revoked revision was used, but ordinary result/evidence DTOs must not return the revoked reference body as a current usable answer;
-- an explicitly authorized historical audit/reveal path may disclose the old body only under the separate reference-view authorization and audit contract; revocation alone does not grant disclosure.
+- the revoked revision is not eligible for new plan creation, new run creation, new evaluation/reassessment, recomputation, replay, or new reference-based metric computation;
+- a replacement requires a new reference revision and approval before it can be used;
+- historical plans, runs, evidence, and metrics retain their original immutable bindings and values as history;
+- the revoked answer body is no longer displayed or revealed anywhere, including historical plan/run/result views; non-body status/hash/audit metadata may remain available under the ordinary authorization rules;
+- no historical view or audit path may re-open the revoked body.
 
 No operation may silently re-evaluate an old run with the replacement reference. A replacement always creates a new reference-set snapshot and, where needed, a new plan/run/assessment revision.
 
@@ -101,7 +96,7 @@ Legacy v1 dataset/plan/run hashes remain readable under their original canonical
 - v1 `expected` is not inferred to be approved;
 - new v2 plans cannot bind a legacy reference as approved without an explicit new reference revision and approval decision.
 
-The migration must be additive and reversible according to the repository's migration/recovery rules. It must preserve existing rows, foreign-key ownership, and audit history on both SQLite and PostgreSQL.
+Persist immutable input revisions, input revision sample rows, immutable reference content revisions, append-only decisions, immutable reference sets/items, and a separate append-only `evaluation_reference_access_audit` table. The access audit records actor, purpose, operation ID, exact reference revision/hash, timestamp, and outcome; no body text is copied into the audit row. The migration must be additive and reversible according to the repository's migration/recovery rules. It must preserve existing rows, foreign-key ownership, and audit history on both SQLite and PostgreSQL.
 
 ## 8. Required API and UI behavior for the implementation phase
 
@@ -112,7 +107,7 @@ The implementation phase must add, at minimum:
 - approval and rejection actions bound to revision/hash with append-only audit;
 - revocation action bound to the approved revision/hash with append-only audit;
 - plan create/freeze validation for the optional reference-set binding;
-- result/evidence projections that distinguish `not_provided`, `candidate`, `approved`, `rejected`, and `revoked` without leaking unauthorized body text;
+- result/evidence projections that distinguish `not_provided`, `candidate`, `approved`, `rejected`, and `revoked` without leaking unauthorized body text; Status is derived from append-only decisions plus reference-set snapshot; it is never mutated on the immutable content revision.
 - exact-ID unknown-write reconciliation for every new write, with no replay of uncertain writes;
 - historical audit/reveal access as a separate, explicit authorization path.
 
@@ -123,17 +118,18 @@ No endpoint may infer approval from a non-null `expected`, a completed run, a su
 Before DAT-02 is considered delivered, the implementation must provide regression coverage for:
 
 1. legacy v1 hash byte compatibility;
-2. input hash independence from reference text/status;
-3. reference revision append-only behavior and immutable hashes;
+2. v2 input revision sample rows exactly reproduce their pinned `input_hash` and remain addressable after later draft revisions;
+3. input hash independence from reference text/status;
+5. reference revision append-only behavior and immutable hashes;
 4. approval binding to exact revision/hash;
-5. revocation retaining historical bindings while blocking new use;
-6. replacement reference requiring a new approved revision/set;
-7. denominator preservation when references are absent/unapproved/revoked;
-8. no reference text in component requests;
-9. no reference body/status in blind-review DTOs before reveal;
-10. owner/project isolation and separate reveal audit;
-11. SQLite upgrade/downgrade/recovery and PostgreSQL migration parity;
-12. API, frontend, and browser regressions for status rendering, stale snapshots, unknown writes, and explicit reconciliation.
+6. revocation retaining historical bindings while blocking new use;
+7. replacement reference requiring a new approved revision/set;
+8. denominator preservation when references are absent/unapproved/revoked;
+9. no reference text in component requests;
+10. no reference body/status in blind-review DTOs before reveal;
+11. owner/project isolation and separate reveal audit;
+12. SQLite upgrade/downgrade/recovery and PostgreSQL migration parity;
+13. API, frontend, and browser regressions for status rendering, stale snapshots, unknown writes, and explicit reconciliation.
 
 Verification must separately record local focused tests, full Linux/Python 3.12 checks, Windows/platform checks, PostgreSQL parity, exact-SHA Actions, merge, deployment, and user acceptance. A green focused suite does not establish the other gates.
 

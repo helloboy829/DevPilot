@@ -31,7 +31,7 @@
 
 - Modify: `docs/DevPilot_数据集与指标规范.md` and `docs/DevPilot_评测数据构建工作流.md` only after implementation evidence exists; the approved spec remains the semantic owner.
 - Create: `backend/app/evaluation/migrations/versions/eval_0034_dat02_reference_lifecycle.py` for additive schema and reversible downgrade; the migration head must remain `eval_0034` after this feature.
-- Modify: `backend/app/evaluation/tables.py` for new tables/constraints/indexes; retain the legacy `evaluation_references` table unchanged.
+- Modify: `backend/app/evaluation/tables.py` for new tables/constraints/indexes; add `evaluation_input_revision_samples`; retain legacy `evaluation_references` and `evaluation_samples` unchanged for v1.
 - Test: `backend/tests/test_dat02_reference_migrations.py`, `backend/tests/test_candidate_upgrade_recovery.py` extensions, and PostgreSQL parity fixtures.
 
 ### Canonical models and persistence
@@ -39,7 +39,7 @@
 - Modify: `backend/app/evaluation/datasets.py` for v1/v2 hash adapters and input/reference DTOs.
 - Create: `backend/app/evaluation/references.py` for lifecycle DTOs, canonical documents, status transitions, and authorization projections.
 - Create: `backend/app/evaluation/reference_repository.py` for owner/project-scoped revision, decision, set, and reveal operations.
-- Modify: `backend/app/evaluation/repository.py` only to route v1/v2 dataset reads without changing legacy behavior.
+- Modify: `backend/app/evaluation/repository.py` only to route v1/v2 dataset reads without changing legacy behavior; v2 freeze materializes and verifies immutable input-revision sample rows.
 - Test: `backend/tests/test_dat02_reference_models.py`, `backend/tests/test_dat02_reference_repository.py`, `backend/tests/test_evaluation_datasets.py`.
 
 ### API, plan, and consumer gates
@@ -69,7 +69,7 @@
 **Interfaces:**
 - Produce `legacy_dataset_hash(source: dict, purpose: str, samples: list[QASample]) -> str` that is byte-compatible with current `dataset_hash`.
 - Produce `input_snapshot_hash(samples: Iterable[InputSnapshotSample]) -> str` that excludes all reference fields.
-- Produce `reference_revision_hash(document: dict) -> str` and `reference_set_hash(items: Iterable[ReferenceSetItem]) -> str` from canonical JSON.
+- Produce `reference_revision_hash(document: ReferenceRevisionDocument) -> str` over immutable content metadata (never mutable status/decisions), and `reference_set_hash(items: Iterable[ReferenceSetItem]) -> str` from canonical JSON.
 - Produce `ReferenceStatus = Literal["not_provided", "candidate", "approved", "rejected", "revoked"]` for projections; `revoked` is derived from an append-only decision and is not a mutable body state.
 - Produce `ReferenceContentInput` with exactly one of `plain_text: str` or `artifact_id: str` plus `artifact_sha256: str` and `artifact_size_bytes: int`; reject both/none and enforce the existing bounded content limits.
 
@@ -112,16 +112,18 @@
 
 **Interfaces:**
 - Create additive tables with composite owner/project foreign keys:
-  - `evaluation_input_revisions`: immutable input snapshot identity, revision, `input_hash`, sample count, creation actor/time, and schema version.
-  - `evaluation_reference_revisions`: immutable case reference revision, input revision binding, status, content hash/size or protected artifact binding, and retention metadata.
-  - `evaluation_reference_decisions`: append-only approval/rejection/revocation decisions bound to exact revision/hash, actor/time, reason, and integrity receipt.
+  - `evaluation_input_revisions`: immutable input snapshot identity, source dataset/revision, `input_hash`, sample count, creation actor/time, and schema version.
+  - `evaluation_input_revision_samples`: immutable rows containing exactly `input_revision_id`, `project_id`, `sample_id`, `input`, `source_ref`, and `slice_tag`; PK `(input_revision_id, sample_id)`, unique `(input_revision_id, project_id, sample_id)`, and composite FK to the revision. Canonical hash JSON is exactly specified in the design doc; v2 consumers read these rows only.
+  - `evaluation_reference_revisions`: immutable content revision bound by composite FK to `(input_revision_id, sample_id)` in the immutable input sample table; content hash/size, protected artifact binding, and creation metadata only. Current approval/rejection/revocation is derived from decisions, never updated on the revision row.
+  - `evaluation_reference_decisions`: append-only approval/rejection/revocation decisions bound to exact revision/hash, actor/time, reason, operation UUID, and integrity receipt. Effective status is projected from the decision history.
   - `evaluation_reference_sets`: immutable plan-bindable set revision and `reference_set_hash`.
-  - `evaluation_reference_set_items`: set-to-case-to-reference revision bindings with the status/hash captured at set creation.
+  - `evaluation_reference_access_audit`: append-only actor/purpose/operation/revision/hash/time/outcome record for each authorized body reveal; never stores body text.
+  - `evaluation_reference_set_items`: set-to-case-to-reference revision bindings with the status/hash captured at set creation; `not_provided` carries no revision/hash, while `revoked` is a historical/current-availability projection and can never authorize a new run.
 - Keep `evaluation_references` and all v1 columns/constraints untouched for legacy reads.
 
 - [ ] **Step 1: Write migration invariant tests first.**
 
-  Cover additive table names, lowercase hash checks, allowed statuses, revision monotonicity constraints, owner/project isolation, append-only decision rows, set item foreign keys, and downgrade removal without deleting v1 tables/rows.
+  Cover additive table names, lowercase hash checks, allowed status projections, revision constraints, owner/project/sample isolation, immutable input sample membership, content-revision/decision/set/access audit append-only triggers, access audit without body columns, set item foreign keys, and downgrade removal without deleting v1 tables/rows.
 
 - [ ] **Step 2: Run migration tests to verify the new schema is absent.**
 
@@ -135,13 +137,17 @@
 
 - [ ] **Step 3: Implement table definitions and Alembic upgrade/downgrade.**
 
-  Use the repository’s existing migration helpers and naming conventions. The upgrade must create only additive objects and indexes; the downgrade must drop only DAT-02 objects in reverse dependency order. Do not backfill historical `expected` to `approved`.
+  Use the repository’s existing migration helpers and naming conventions. The upgrade must create only additive objects and indexes; the downgrade must drop only DAT-02 objects in reverse dependency order. Add database-level UPDATE/DELETE guards to every immutable snapshot/decision/set/access table using the repository-supported SQLite and PostgreSQL patterns. Do not backfill historical `expected` to `approved`.
 
-- [ ] **Step 4: Run SQLite upgrade/recovery tests and inspect the migration chain.**
+- [ ] **Step 4: Implement the transactional input-snapshot freeze.**
 
-  Run the focused migration suite plus the candidate upgrade/recovery tests. Assert old v1 rows survive head upgrade/downgrade/re-upgrade and that a mid-chain failure restores a verified backup without losing old tables.
+  In the same transaction, validate the exact owner-scoped draft revision/hash, insert the revision and all sample rows, recompute the canonical hash from those rows, and commit only on exact match. Add failure-injection coverage proving rollback leaves no partial revision/sample rows.
 
-- [ ] **Step 5: Commit.**
+- [ ] **Step 5: Run migration/recovery tests and inspect the migration chain.**
+
+  Run the focused migration suite plus candidate upgrade/recovery tests. Assert old v1 rows survive head upgrade/downgrade/re-upgrade; v2 input revisions retain exact sample rows after source draft changes; and a mid-chain failure restores a verified backup without losing old tables.
+
+- [ ] **Step 6: Commit.**
 
   ```powershell
   git add backend/app/evaluation/tables.py backend/app/evaluation/migrations/versions/eval_0034_dat02_reference_lifecycle.py backend/tests/test_dat02_reference_migrations.py backend/tests/test_candidate_upgrade_recovery.py
@@ -243,7 +249,8 @@
 **Interfaces:**
 - Extend v2 `PlanCreate`/`AcceptancePlanCreate` with optional `input_revision_id/input_hash` and `reference_set_id/reference_set_revision/reference_set_hash`.
 - Keep v1 plan DTOs and `qa-json-plan.v1/v2` interpretation intact.
-- Add `validate_reference_binding(session, owner, project_id, definition) -> ReferenceSetDTO`.
+- Add `resolve_input_snapshot(session, owner, project_id, input_revision_id, expected_hash) -> InputSnapshot` that reads only `evaluation_input_revision_samples`, recomputes the pinned hash, and never falls back to latest legacy samples for v2.
+- Add `validate_reference_binding(session, owner, project_id, definition) -> ReferenceSetDTO` and validate each item’s exact input-revision/sample composite binding.
 
 - [ ] **Step 1: Add failing plan tests.**
 

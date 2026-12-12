@@ -38,6 +38,18 @@ class ReferenceContentInput(_StrictDTO):
         return self
 
 
+class ReferenceRevisionDocument(_StrictDTO):
+    schema_version: Literal["qa-reference-revision.v2"]
+    reference_revision_id: str = Field(min_length=1, max_length=64)
+    input_revision_id: str = Field(min_length=1, max_length=64)
+    sample_id: str = Field(min_length=1, max_length=80)
+    revision: int = Field(ge=1)
+    content_sha256: str = Field(pattern=_HASH)
+    content_bytes: int = Field(ge=1, le=_MAX_REFERENCE_BYTES)
+    artifact_id: str = Field(min_length=1, max_length=64)
+    source_sha256: str = Field(pattern=_HASH)
+
+
 class ReferenceSetItem(_StrictDTO):
     sample_id: str = Field(min_length=1, max_length=80)
     reference_revision_id: str | None = Field(default=None, min_length=1, max_length=64)
@@ -76,9 +88,10 @@ def input_snapshot_hash(samples: Iterable[QASample]) -> str:
     return _canonical_hash(snapshot)
 
 
-def reference_revision_hash(document: dict) -> str:
-    """Hash the exact immutable reference revision metadata, not mutable database state."""
-    return _canonical_hash(document)
+def reference_revision_hash(document: ReferenceRevisionDocument | dict) -> str:
+    """Hash the immutable content binding; lifecycle decisions are hashed separately."""
+    revision = ReferenceRevisionDocument.model_validate(document)
+    return _canonical_hash(revision.model_dump(mode="json"))
 
 
 def reference_set_hash(items: Iterable[ReferenceSetItem]) -> str:
