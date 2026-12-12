@@ -118,7 +118,7 @@
   - `evaluation_reference_decisions`: append-only approval/rejection/revocation decisions bound to exact revision/hash, actor/time, reason, operation UUID, and integrity receipt. Effective status is projected from the decision history.
   - `evaluation_reference_sets`: immutable plan-bindable set revision and `reference_set_hash`.
   - `evaluation_reference_access_audit`: append-only actor/purpose/operation/revision/hash/time/outcome record for each authorized body reveal; never stores body text.
-  - `evaluation_reference_set_items`: set-to-case-to-reference revision bindings with the status/hash captured at set creation; `not_provided` carries no revision/hash, while `revoked` is a historical/current-availability projection and can never authorize a new run.
+  - `evaluation_reference_set_items`: set-to-case-to-reference revision bindings with the status/hash captured at set creation; `not_provided` carries no revision/hash. `revoked` is a current status overlay from the decisions ledger and is never written into the immutable set item/hash.
 - Keep `evaluation_references` and all v1 columns/constraints untouched for legacy reads.
 
 - [ ] **Step 1: Write migration invariant tests first.**
@@ -214,7 +214,7 @@
 - `POST /api/evaluation/projects/{project_id}/reference-revisions/{revision_id}/decisions` (approve/reject/revoke)
 - `POST /api/evaluation/projects/{project_id}/reference-sets` (freeze a set snapshot)
 - `GET /api/evaluation/projects/{project_id}/reference-sets/{set_id}` (metadata/items, no body)
-- Explicit historical reveal route must be separate from ordinary result routes and require a purpose/operation ID.
+- Explicit reveal route must be separate from ordinary result routes and require a purpose/operation ID; once revoked, it must deny the body even for historical bindings.
 
 - [ ] **Step 1: Add failing API tests.**
 
@@ -291,7 +291,7 @@
 
 - [ ] **Step 1: Add failing cross-consumer regressions.**
 
-  Test that reference text is absent from rendered request bodies, candidate/rejected/revoked references cannot create new performance scenarios/runs or reference-dependent evaluations, denominator counts remain unchanged, and ordinary results/exports do not return revoked body text.
+  Test that reference text is absent from rendered request bodies, candidate/rejected/revoked references cannot create new performance scenarios/runs or reference-dependent evaluations, denominator counts remain unchanged, and no ordinary, export, or explicit historical reveal route returns revoked body text.
 
 - [ ] **Step 2: Run the focused consumer tests before changes.**
 

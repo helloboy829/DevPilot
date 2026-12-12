@@ -83,7 +83,7 @@ Reference body, status, and revision metadata are separate from ordinary input/c
 - Reference-dependent metrics require an approved reference bound in the plan snapshot.
 - A candidate, rejected, revoked, or absent reference cannot produce `PASS`; the metric is `UNAVAILABLE`, and the overall assessment is `BLOCKED` when that evidence is required by the frozen acceptance policy. If no reference-independent rule/rubric/manual evidence is required, the result is `NOT_EVALUATED` rather than an automatic failure or pass.
 - Blind-review DTOs must not expose reference body, status, hash-derived answer clues, or a route that can be combined to infer the answer before the review lock/reveal gate.
-- Explicit reference review, automatic evaluation, historical reveal, and ordinary result browsing are separate authorization purposes and must be audited separately.
+- Explicit reference review, automatic evaluation, a pre-revocation authorized reveal, and ordinary result browsing are separate authorization purposes and must be audited separately; no purpose may reveal a revoked body.
 - Reference text must never enter the request rendered for the component under test.
 
 ## 7. Legacy v1 compatibility
@@ -109,7 +109,7 @@ The implementation phase must add, at minimum:
 - plan create/freeze validation for the optional reference-set binding;
 - result/evidence projections that distinguish `not_provided`, `candidate`, `approved`, `rejected`, and `revoked` without leaking unauthorized body text; Status is derived from append-only decisions plus reference-set snapshot; it is never mutated on the immutable content revision.
 - exact-ID unknown-write reconciliation for every new write, with no replay of uncertain writes;
-- historical audit/reveal access as a separate, explicit authorization path.
+- explicit audited reveal only while the exact revision is not revoked; revocation permanently disables body reveal, including historical views.
 
 No endpoint may infer approval from a non-null `expected`, a completed run, a successful collection, a quality check, or a prior v1 hash.
 
@@ -120,14 +120,14 @@ Before DAT-02 is considered delivered, the implementation must provide regressio
 1. legacy v1 hash byte compatibility;
 2. v2 input revision sample rows exactly reproduce their pinned `input_hash` and remain addressable after later draft revisions;
 3. input hash independence from reference text/status;
-5. reference revision append-only behavior and immutable hashes;
-4. approval binding to exact revision/hash;
-6. revocation retaining historical bindings while blocking new use;
-7. replacement reference requiring a new approved revision/set;
+4. reference revision append-only behavior and immutable hashes;
+5. approval binding to exact revision/hash;
+6. revocation retains historical bindings/metrics while blocking new plans, runs, reassessment, recomputation, replay, and body display/reveal;
+7. replacement reference requires a new approved revision/set;
 8. denominator preservation when references are absent/unapproved/revoked;
 9. no reference text in component requests;
 10. no reference body/status in blind-review DTOs before reveal;
-11. owner/project isolation and separate reveal audit;
+11. owner/project isolation and audit for every permitted reveal;
 12. SQLite upgrade/downgrade/recovery and PostgreSQL migration parity;
 13. API, frontend, and browser regressions for status rendering, stale snapshots, unknown writes, and explicit reconciliation.
 
