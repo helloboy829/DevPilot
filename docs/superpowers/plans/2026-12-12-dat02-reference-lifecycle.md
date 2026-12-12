@@ -297,22 +297,22 @@
 - Add one shared validator such as `resolve_plan_snapshots(session, owner, project_id, plan) -> {input_snapshot, reference_set_or_none}`; every consumer calls it before loading reference body.
 - Add `reference_status` projection values `not_provided/candidate/approved/rejected/revoked`; retain v1 `provided/absent` only under v1 compatibility projections.
 
-- [ ] **Step 1: Add failing cross-consumer regressions.**
+- [x] **Step 1: Add failing cross-consumer regressions.**
 
-  Test that reference text is absent from rendered request bodies, candidate/rejected/revoked references cannot create new performance scenarios/runs or reference-dependent evaluations, denominator counts remain unchanged, and no ordinary, export, or explicit historical reveal route returns revoked body text.
+  Added failing regressions for pinned performance-scenario cases, post-revocation scenario/run admission, execution snapshot gating, and historical result denominator/status/body concealment. Export/registry and remaining evidence gates are still outstanding.
 
-- [ ] **Step 2: Run the focused consumer tests before changes.**
+- [x] **Step 2: Run the focused consumer tests before changes.**
 
   ```powershell
   cd backend
   $env:PYTHONPATH='.'
   uv run pytest tests/test_dat02_consumer_gates.py tests/test_qa_evidence.py tests/test_qa_results_router.py tests/test_performance_run_ledger.py tests/test_evaluation_registry.py -q --tb=short
   ```
-  Expected: the new revocation/approval tests fail against the current legacy join behavior.
+  Initial TDD reds observed: v2 scenario creation failed on the mutable draft gate; journal run creation failed on the same legacy-only check; historical result lookup failed because it required a still-frozen source dataset. These tests failed before their consumer patches.
 
 - [ ] **Step 3: Implement the shared resolver and consumer-specific guards.**
 
-  Keep performance execution independent of references unless the plan declares reference-dependent metrics. For evidence and export, return metadata/status and protected hashes only unless a separate reveal grant is present. For v1 rows, call the legacy hash path and preserve existing projections.
+  Implemented the shared resolver at plan, scenario, performance-run, dispatch-journal, execution-admission, and effectiveness-result entry points. V1 keeps its existing expected-inclusive validation path. V2 reads immutable input rows, keeps the input denominator, revalidates reference-set snapshots, blocks revoked bindings for new work, and projects only reference status for historical results. Registry, evidence, and authorized-export consumers remain to do.
 
 - [ ] **Step 4: Run adjacent suites and commit.**
 
