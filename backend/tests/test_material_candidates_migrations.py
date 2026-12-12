@@ -25,6 +25,13 @@ CANDIDATE_TABLES = {
     "material_candidate_content_receipts",
     "material_candidate_operations",
 }
+DAT02_TABLES = {
+    "evaluation_input_revisions",
+    "evaluation_reference_revisions",
+    "evaluation_reference_decisions",
+    "evaluation_reference_sets",
+    "evaluation_reference_set_items",
+}
 LEGACY_TABLES = {
     "evaluation_datasets",
     "evaluation_samples",
@@ -91,7 +98,7 @@ async def test_candidate_migration_is_additive_constrained_and_reversible(tmp_pa
         await schema.upgrade_evaluation_schema(engine)
         names_at_head = await current_tables(engine)
         assert CANDIDATE_TABLES <= names_at_head
-        assert names_at_head - names_before == CANDIDATE_TABLES
+        assert names_at_head - names_before == CANDIDATE_TABLES | DAT02_TABLES
         async with engine.connect() as connection:
             trigger_names = await connection.execute(text("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'tr_material_candidate_register_%'"))
             assert {row[0] for row in trigger_names} == {

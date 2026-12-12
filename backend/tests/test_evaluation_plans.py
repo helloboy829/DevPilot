@@ -80,6 +80,29 @@ def test_plan_dto_is_bounded_explicit_and_rejects_unknown_configuration(change):
         PlanCreate.model_validate(draft({"id": "r", "protected_hash": "a" * 64}, {"id": "d", "revision": 2, "content_hash": "b" * 64}, **change))
 
 
+def test_v2_plan_snapshot_binding_is_all_or_nothing_and_reference_requirement_needs_set():
+    base = draft({"id": "r", "protected_hash": "a" * 64}, {"id": "d", "revision": 2, "content_hash": "b" * 64})
+    v2 = {
+        **base,
+        "input_revision_id": "input-r1",
+        "input_hash": "c" * 64,
+        "reference_set_id": "refs-r1",
+        "reference_set_revision": 1,
+        "reference_set_hash": "d" * 64,
+        "reference_required": True,
+    }
+
+    parsed = PlanCreate.model_validate(v2)
+    assert parsed.input_revision_id == "input-r1"
+    assert parsed.reference_required is True
+    with pytest.raises(ValidationError):
+        PlanCreate.model_validate({**base, "input_revision_id": "input-r1"})
+    with pytest.raises(ValidationError):
+        PlanCreate.model_validate({**base, "reference_required": True})
+    with pytest.raises(ValidationError):
+        PlanCreate.model_validate({**v2, "reference_set_hash": "not-a-hash"})
+
+
 def test_plan_paths_preserve_literal_spaces():
     data = draft({"id": "r", "protected_hash": "a" * 64}, {"id": "d", "revision": 2, "content_hash": "b" * 64})
     data["binding"]["input_pointer"] = "/ q "
@@ -121,6 +144,73 @@ async def prepared(tmp_path):
     dataset = await repository.freeze("owner", project["id"], dataset["id"], data["revision"], data["content_hash"])
     yield repository, engine, project["id"], component["id"], version, dataset
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_v2_plan_uses_pinned_inputs_and_reference_approval_at_creation(prepared):
+    import base64
+    from pathlib import Path
+    from uuid import uuid4
+
+    from app.evaluation.datasets import DatasetImport, parse_samples
+    from app.evaluation.material_candidate_store import MaterialCandidateArtifactStore
+    from app.evaluation.reference_repository import ReferenceRepository
+    from app.evaluation.references import ReferenceContentInput, ReferenceSourceDTO, input_snapshot_hash
+
+    repository, engine, project_id, component_id, version, _legacy_dataset = prepared
+    dataset = await repository.create_dataset("owner", project_id, "v2 draft", "acceptance", SourceDeclaration(label="Synthetic", reference="fixture:v2", authorization_basis="Synthetic only", attested=True))
+    source_samples = parse_samples(DatasetImport(revision=1, format="json", content=json.dumps([{"sample_id": "q1", "input": "Immutable question", "expected": "Legacy golden", "source_ref": "record:v2"}])))
+    imported = await repository.replace_samples("owner", project_id, dataset["id"], dataset["revision"], source_samples)
+    input_revision = await repository.freeze_input_snapshot("owner", project_id, dataset["id"], imported["revision"], input_snapshot_hash(source_samples), str(__import__("uuid").uuid4()))
+
+    store = MaterialCandidateArtifactStore(Path(engine.url.database).parent / "dat02-reference-artifacts", base64.b64encode(b"v" * 32))
+    reference_repo = ReferenceRepository(repository.sf, store)
+    source = ReferenceSourceDTO(label="Synthetic reviewer", reference="fixture:approved", authorization_basis="Synthetic only", attested=True)
+    candidate = await reference_repo.create_reference_candidate("owner", project_id, input_revision["id"], "q1", str(uuid4()), ReferenceContentInput(plain_text="Approved v2 answer"), source)
+    draft_payload = draft(
+        version,
+        {"id": dataset["id"], "revision": imported["revision"], "content_hash": imported["content_hash"]},
+        limits=limits(request_count=1),
+        input_revision_id=input_revision["id"],
+        input_hash=input_revision["input_hash"],
+        reference_required=True,
+    )
+    with pytest.raises(ValidationError):
+        PlanCreate.model_validate(draft_payload)
+    candidate_set = await reference_repo.build_reference_set("owner", project_id, input_revision["id"], ("q1",), str(uuid4()))
+    candidate_bound = {
+        **draft_payload,
+        "reference_set_id": candidate_set.id,
+        "reference_set_revision": candidate_set.revision,
+        "reference_set_hash": candidate_set.reference_set_hash,
+    }
+    with pytest.raises(Conflict):
+        await repository.create_plan("owner", project_id, component_id, PlanCreate.model_validate(candidate_bound))
+    await reference_repo.record_reference_decision("owner", project_id, candidate.id, 0, "approved", "Synthetic independent review", str(uuid4()))
+    reference_set = await reference_repo.build_reference_set("owner", project_id, input_revision["id"], ("q1",), str(uuid4()))
+    bound = {**draft_payload, "reference_set_id": reference_set.id, "reference_set_revision": reference_set.revision, "reference_set_hash": reference_set.reference_set_hash}
+    await repository.replace_samples(
+        "owner",
+        project_id,
+        dataset["id"],
+        imported["revision"],
+        parse_samples(DatasetImport(revision=1, format="json", content=json.dumps([{"sample_id": "q1", "input": "Mutable latest input must not leak into pinned v2 plan", "source_ref": "record:changed"}]))),
+    )
+    created = await repository.create_plan("owner", project_id, component_id, PlanCreate.model_validate(bound))
+    definition = created["definition"]
+    assert definition["schema"] == "qa-json-plan.v3"
+    assert definition["input_snapshot_schema_version"] == "qa-input-snapshot.v2"
+    assert definition["reference_set_schema_version"] == "qa-reference-set.v2"
+    assert definition["input_revision_id"] == input_revision["id"]
+    assert definition["input_hash"] == input_revision["input_hash"]
+    assert definition["reference_set_id"] == reference_set.id
+    assert definition["reference_required"] is True
+    assert definition["preflight"]["sample_count"] == 1
+    assert "Approved v2 answer" not in json.dumps(definition)
+
+    await reference_repo.record_reference_decision("owner", project_id, candidate.id, 1, "revoked", "Synthetic authorization withdrawn", str(uuid4()))
+    with pytest.raises(Conflict):
+        await repository.create_plan("owner", project_id, component_id, PlanCreate.model_validate({**bound, "version_label": "Plan after revoke"}))
 
 
 @pytest.mark.asyncio
@@ -298,7 +388,7 @@ async def test_database_rejects_cross_component_request_and_audit(prepared):
         with pytest.raises(IntegrityError):
             await conn.execute(insert(t.plan_audit).values(id="forged", project_id=other_project["id"], plan_id=result["id"], actor="owner", action="plan_frozen", at="now"))
         await conn.rollback()
-        assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0033"
+        assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0034"
 
 
 @pytest.mark.asyncio
@@ -383,7 +473,7 @@ async def test_upgrade_from_deployed_eval_0003_preserves_both_ledgers_and_cipher
         async with engine.connect() as conn:
             assert dict((await conn.execute(select(t.request_versions))).mappings().one()) == before
             assert (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one() == "synthetic_harness"
-            assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0033"
+            assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0034"
             assert not (await conn.execute(select(t.plans))).all()
         assert (await repository.open_request_version("owner", project["id"], version["id"])).body == request.request["body"]
     finally:

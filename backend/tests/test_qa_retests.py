@@ -43,7 +43,7 @@ def store(repo):
 async def pair(captured, **changes):
     first = await complete(captured)
     repo, _, project, plan, _, _, clock = captured
-    settings = {key: plan["definition"][key] for key in PlanCreate.model_fields if key != "confirmed"}
+    settings = {key: plan["definition"][key] for key in PlanCreate.model_fields if key != "confirmed" and key in plan["definition"]}
     newer = await repo.create_plan("owner", project, plan["component_id"], PlanCreate.model_validate({**settings, "version_label": "Synthetic v2", "confirmed": True, **changes}))
     clock["ms"] += 1000
     second = await completed_run(repo, project, newer)
@@ -239,7 +239,7 @@ async def test_additive_upgrade_preserves_reports_all_prior_rows_and_harness(cap
     async with engine.connect() as conn:
         after = {table.name: [dict(row) for row in (await conn.execute(select(*(column for column in table.c if column.name != "result_revision")) if table is t.projects else select(table))).mappings()] for table in preserved}
         assert after == before
-        assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0033"
+        assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0034"
         assert (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one() == "synthetic_harness"
     assert await archives(repo).get_archive("owner", project, saved["id"]) == saved
 
@@ -284,7 +284,7 @@ async def test_distinct_component_or_frozen_dataset_never_comparable(captured):
     dataset = await repo.create_dataset("owner", project, "Synthetic other data", "acceptance", SourceDeclaration(label="Synthetic", reference="synthetic://local", authorization_basis="Synthetic", attested=True))
     dataset = await repo.replace_samples("owner", project, dataset["id"], dataset["revision"], [QASample(sample_id=key, input="SYNTHETIC_INPUT", expected="SYNTHETIC_GOLD", source_ref="synthetic://local") for key in ("a", "z")])
     dataset = await repo.freeze("owner", project, dataset["id"], dataset["revision"], dataset["content_hash"])
-    settings = {key: plan["definition"][key] for key in PlanCreate.model_fields if key != "confirmed"}
+    settings = {key: plan["definition"][key] for key in PlanCreate.model_fields if key != "confirmed" and key in plan["definition"]}
     for comp, changes in (
         (component["id"], {"request_version_id": version["id"], "request_protected_hash": version["protected_hash"]}),
         (plan["component_id"], {"dataset_id": dataset["id"], "dataset_revision": dataset["revision"], "dataset_hash": dataset["content_hash"]}),

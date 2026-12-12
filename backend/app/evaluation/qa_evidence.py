@@ -21,6 +21,7 @@ from app.evaluation.datasets import StrictDTO
 from app.evaluation.dispatch_journal import DispatchJournalRepository, DispatchTicket, TechnicalObservation, _positive_int
 from app.evaluation.evidence_protection import EvidenceProtection
 from app.evaluation.plan_repository import _verified_inputs
+from app.evaluation.plan_snapshots import resolve_plan_snapshots
 from app.evaluation.qa_artifact_store import ResponseArtifactStore
 from app.evaluation.qa_attempts import AttemptObservation
 from app.evaluation.registry import fingerprint
@@ -566,18 +567,31 @@ class EvidenceRepository(DispatchJournalRepository):
         dispatch = (await session.execute(select(*[column for column in t.dispatches.c if column.name != "ticket_hash"]).where(t.dispatches.c.run_id == run_id, t.dispatches.c.ordinal == ordinal))).mappings().first()
         if dispatch is None:
             raise Conflict
-        samples = [
-            dict(row)
-            for row in (
-                await session.execute(
-                    select(t.samples.c.sample_id, t.samples.c.input, t.samples.c.source_ref, t.samples.c.slice_tag, t.references.c.expected)
-                    .outerjoin(t.references, (t.references.c.dataset_id == t.samples.c.dataset_id) & (t.references.c.sample_id == t.samples.c.sample_id))
-                    .where(t.samples.c.dataset_id == dataset["id"])
-                    .order_by(t.samples.c.sample_id)
-                    .limit(501)
+        resolved = await resolve_plan_snapshots(session, project_id, plan["definition"], historical=True)
+        if resolved is None:
+            samples = [
+                dict(row)
+                for row in (
+                    await session.execute(
+                        select(t.samples.c.sample_id, t.samples.c.input, t.samples.c.source_ref, t.samples.c.slice_tag, t.references.c.expected)
+                        .outerjoin(t.references, (t.references.c.dataset_id == t.samples.c.dataset_id) & (t.references.c.sample_id == t.samples.c.sample_id))
+                        .where(t.samples.c.dataset_id == dataset["id"])
+                        .order_by(t.samples.c.sample_id)
+                        .limit(501)
+                    )
+                ).mappings()
+            ]
+        else:
+            samples = []
+            for sample in resolved["input_samples"]:
+                sample_id = sample["sample_id"]
+                samples.append(
+                    {
+                        **sample,
+                        "expected": None,
+                        "reference_status": resolved["reference_status_by_sample"].get(sample_id, "not_provided"),
+                    }
                 )
-            ).mappings()
-        ]
         component = (await session.execute(select(t.project_components).where(t.project_components.c.id == plan["component_id"], t.project_components.c.project_id == project_id))).mappings().first()
         if component is None:
             raise Conflict
@@ -594,6 +608,7 @@ class EvidenceRepository(DispatchJournalRepository):
             "dataset": dataset,
             "dispatch": dict(dispatch),
             "samples": samples,
+            "resolved_snapshots": resolved,
             "component": dict(component),
             "evidence": dict(evidence) if evidence else None,
             "reviews": reviews,
@@ -603,15 +618,16 @@ class EvidenceRepository(DispatchJournalRepository):
     def _verify_source(snapshot):
         run, plan, dataset = (snapshot[key] for key in ("run", "plan", "dataset"))
         definition = plan["definition"]
-        if (
-            run["plan_hash"] != plan["definition_hash"]
-            or run["request_count"] != definition["limits"]["request_count"]
-            or dataset["status"] != "frozen"
-            or dataset["revision"] != definition["dataset_revision"]
-            or dataset["content_hash"] != definition["dataset_hash"]
-        ):
+        if run["plan_hash"] != plan["definition_hash"] or run["request_count"] != definition["limits"]["request_count"]:
             raise Conflict
-        _verified_inputs(dataset, snapshot["samples"])
+        if snapshot.get("resolved_snapshots") is None:
+            if dataset["status"] != "frozen" or dataset["revision"] != definition["dataset_revision"] or dataset["content_hash"] != definition["dataset_hash"]:
+                raise Conflict
+            _verified_inputs(dataset, snapshot["samples"])
+        else:
+            pinned = snapshot["resolved_snapshots"]["input_revision"]
+            if pinned["input_hash"] != definition["input_hash"] or len(snapshot["samples"]) != definition["preflight"]["sample_count"]:
+                raise Conflict
         return sorted(snapshot["samples"], key=lambda row: row["sample_id"])
 
     @staticmethod
@@ -636,7 +652,8 @@ class EvidenceRepository(DispatchJournalRepository):
             output = _open_verified(protection, "output", evidence, binding)
             if len(output.encode("utf-8")) > run["max_response_bytes"]:
                 raise Conflict
-        case_hash = fingerprint({"binding": binding, "state": dispatch["state"], "dataset_hash": dataset["content_hash"], "evidence_hash": evidence["protected_hash"] if evidence else None})
+        snapshot_identity = {"input_hash": definition["input_hash"], "reference_set_hash": definition.get("reference_set_hash")} if snapshot.get("resolved_snapshots") is not None else {"dataset_hash": dataset["content_hash"]}
+        case_hash = fingerprint({"binding": binding, "state": dispatch["state"], **snapshot_identity, "evidence_hash": evidence["protected_hash"] if evidence else None})
         reviews = []
         for index, row in enumerate(snapshot["reviews"], 1):
             if row["revision"] != index or row["case_hash"] != case_hash:
@@ -653,7 +670,8 @@ class EvidenceRepository(DispatchJournalRepository):
             "component_name": snapshot["component"]["name_at_link"],
             "plan_label": plan["version_label"],
             "input": sample["input"],
-            "expected": sample["expected"],
+            "expected": sample["expected"] if sample.get("reference_status") != "revoked" else None,
+            **({"reference_status": sample["reference_status"]} if "reference_status" in sample else {}),
             "source_ref": sample["source_ref"],
             "slice_tag": sample["slice_tag"],
             "output": output,

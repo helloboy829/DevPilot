@@ -29,6 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from app.evaluation import tables as t
 from app.evaluation.datasets import StrictDTO
 from app.evaluation.plan_repository import PlanRepository, _verified_inputs
+from app.evaluation.plan_snapshots import resolve_plan_snapshots
 from app.evaluation.registry import fingerprint
 from app.evaluation.repository import Conflict, NotFound
 from app.evaluation.request_protection import RequestProtectionError, RequestProtectionUnavailable
@@ -115,7 +116,7 @@ class ExportCreate(StrictDTO):
 
 
 class ExportReceipt(StrictDTO):
-    schema_version: Literal["platform-qa-export-receipt.v1"] = Field(alias="schema")
+    schema_version: Literal["platform-qa-export-receipt.v1", "platform-qa-export-receipt.v2"] = Field(alias="schema")
     scope: Literal["authorized_external_configuration_only"]
     exporter: Literal["platform-local-qa-config.v1"]
     id: str = Field(pattern=r"^[0-9a-f]{32}$")
@@ -129,9 +130,14 @@ class ExportReceipt(StrictDTO):
     dataset_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     dataset_revision: int = Field(ge=1)
     dataset_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    input_revision_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    input_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    reference_set_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    reference_set_revision: int | None = Field(default=None, ge=1)
+    reference_set_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     request_version_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     request_protected_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-    source_plan_schema: Literal["qa-json-plan.v1", "qa-json-plan.v2"]
+    source_plan_schema: Literal["qa-json-plan.v1", "qa-json-plan.v2", "qa-json-plan.v3", "qa-json-plan.v4"]
     all_frozen_samples: int = Field(ge=1, le=500)
     manifest_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     software_archive_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -149,7 +155,16 @@ class ExportReceipt(StrictDTO):
     @model_validator(mode="after")
     def coherent(self):
         g = self.grant
-        if any(getattr(self, key) != getattr(g, key) for key in ("project_id", "plan_id", "plan_hash", "recipient_id", "tier")) or self.created_at_ms >= g.expires_at_ms or self.input_set_complete != (self.tier == "baseline_inputs"):
+        reference_values = (self.reference_set_id, self.reference_set_revision, self.reference_set_hash)
+        if (
+            any(getattr(self, key) != getattr(g, key) for key in ("project_id", "plan_id", "plan_hash", "recipient_id", "tier"))
+            or self.created_at_ms >= g.expires_at_ms
+            or self.input_set_complete != (self.tier == "baseline_inputs")
+            or (self.input_revision_id is None) != (self.input_hash is None)
+            or (any(value is not None for value in reference_values) and (self.input_revision_id is None or any(value is None for value in reference_values)))
+            or (self.schema_version == "platform-qa-export-receipt.v1" and self.input_revision_id is not None)
+            or (self.schema_version == "platform-qa-export-receipt.v2" and self.input_revision_id is None)
+        ):
             raise ValueError("Invalid export receipt")
         return self
 
@@ -278,11 +293,15 @@ def _build_bundle_checked(snapshot, payload, export_id, grant, policy):
     plan, version, dataset = (snapshot[n] for n in ("plan", "version", "dataset"))
     definition = plan["definition"]
     template = RequestTemplate.from_dict(version["request_template"])
+    resolved = snapshot.get("resolved_snapshots")
+    dataset_matches = (
+        (dataset["status"] == "frozen" and dataset["revision"] == definition["dataset_revision"] and dataset["content_hash"] == definition["dataset_hash"])
+        if resolved is None
+        else (resolved["input_revision"]["revision"] == definition["dataset_revision"] and resolved["input_revision"]["source_dataset_hash"] == definition["dataset_hash"])
+    )
     if (
         plan["definition_hash"] != payload.plan_hash
-        or dataset["status"] != "frozen"
-        or dataset["revision"] != definition["dataset_revision"]
-        or dataset["content_hash"] != definition["dataset_hash"]
+        or not dataset_matches
         or dataset["purpose"] != definition["dataset_purpose"]
         or dataset["sample_count"] != definition["preflight"]["sample_count"]
         or version["component_id"] != plan["component_id"]
@@ -295,7 +314,10 @@ def _build_bundle_checked(snapshot, payload, export_id, grant, policy):
         raise Conflict
     if grant.target_origin != template.origin:
         raise Conflict
-    inputs = _verified_inputs(dataset, snapshot["samples"]) if payload.tier == "baseline_inputs" else ()
+    if payload.tier == "baseline_inputs":
+        inputs = tuple(row["input"] for row in resolved["input_samples"]) if resolved is not None else _verified_inputs(dataset, snapshot["samples"])
+    else:
+        inputs = ()
     limits = definition["limits"]
     manifest = LocalRunManifest(
         template=template,
@@ -331,7 +353,24 @@ def _build_bundle_checked(snapshot, payload, export_id, grant, policy):
         "source_plan_schema": definition["schema"],
         "dataset_id": dataset["id"],
         "dataset_revision": dataset["revision"],
-        "dataset_hash": dataset["content_hash"],
+        "dataset_hash": definition["dataset_hash"],
+        **(
+            {
+                "input_revision_id": definition["input_revision_id"],
+                "input_hash": definition["input_hash"],
+                **(
+                    {
+                        "reference_set_id": definition["reference_set_id"],
+                        "reference_set_revision": definition["reference_set_revision"],
+                        "reference_set_hash": definition["reference_set_hash"],
+                    }
+                    if definition.get("reference_set_id") is not None
+                    else {}
+                ),
+            }
+            if resolved is not None
+            else {}
+        ),
         "request_version_id": version["id"],
         "request_protected_hash": version["protected_hash"],
         "all_frozen_samples": manifest.input_count,
@@ -417,25 +456,29 @@ class ExportRepository(PlanRepository):
         await self._linked_component(session, owner, project_id, plan["component_id"])
         version = await self._request_version(session, owner, project_id, plan["request_version_id"])
         dataset = await self._dataset(session, owner, project_id, plan["dataset_id"])
+        resolved = await resolve_plan_snapshots(session, project_id, definition)
         samples = []
         if payload.tier == "baseline_inputs":
             if dataset["purpose"] != "baseline":
                 raise Conflict
-            samples = [
-                dict(row)
-                for row in (
-                    await session.execute(
-                        select(t.samples.c.sample_id, t.samples.c.input, t.samples.c.source_ref, t.samples.c.slice_tag, t.references.c.expected)
-                        .outerjoin(t.references, (t.samples.c.dataset_id == t.references.c.dataset_id) & (t.samples.c.sample_id == t.references.c.sample_id))
-                        .where(t.samples.c.dataset_id == dataset["id"])
-                        .order_by(t.samples.c.sample_id)
-                        .limit(501)
-                    )
-                ).mappings()
-            ]
+            if resolved is not None:
+                samples = list(resolved["input_samples"])
+            else:
+                samples = [
+                    dict(row)
+                    for row in (
+                        await session.execute(
+                            select(t.samples.c.sample_id, t.samples.c.input, t.samples.c.source_ref, t.samples.c.slice_tag, t.references.c.expected)
+                            .outerjoin(t.references, (t.samples.c.dataset_id == t.references.c.dataset_id) & (t.samples.c.sample_id == t.references.c.sample_id))
+                            .where(t.samples.c.dataset_id == dataset["id"])
+                            .order_by(t.samples.c.sample_id)
+                            .limit(501)
+                        )
+                    ).mappings()
+                ]
         if plan["definition_hash"] != payload.plan_hash or definition["request_version_id"] != version["id"]:
             raise Conflict
-        return {"project": project, "plan": plan, "version": version, "dataset": dataset, "samples": samples}
+        return {"project": project, "plan": plan, "version": version, "dataset": dataset, "samples": samples, "resolved_snapshots": resolved}
 
     async def _row(self, session, owner, project_id, export_id, *, sensitive=False):
         await self._project(session, owner, project_id)
@@ -446,7 +489,7 @@ class ExportRepository(PlanRepository):
     def _decode(row):
         failed = False
         try:
-            doc = ExportReceipt.model_validate(row["document"]).model_dump(by_alias=True)
+            doc = ExportReceipt.model_validate(row["document"]).model_dump(by_alias=True, exclude_none=True)
             if (
                 doc != row["document"]
                 or any(row[n] != doc[n] for n in ("id", "project_id", "plan_id", "created_at_ms"))
@@ -504,7 +547,7 @@ class ExportRepository(PlanRepository):
             raise ExportUnavailable
         document = ExportReceipt.model_validate(
             {
-                "schema": "platform-qa-export-receipt.v1",
+                "schema": "platform-qa-export-receipt.v2" if snapshot.get("resolved_snapshots") is not None else "platform-qa-export-receipt.v1",
                 "scope": "authorized_external_configuration_only",
                 "exporter": EXPORTER,
                 "id": export_id,
@@ -529,7 +572,9 @@ class ExportRepository(PlanRepository):
                         "software_archive_sha256",
                         "input_set_complete",
                         "ready_for_preflight",
+                        *(("input_revision_id", "input_hash", "reference_set_id", "reference_set_revision", "reference_set_hash") if "input_revision_id" in package else ()),
                     )
+                    if n in package
                 },
                 "sealed_bundle_hash": await asyncio.to_thread(_sealed_hash, token),
                 "bundle_bytes": len(bundle),
@@ -540,7 +585,7 @@ class ExportRepository(PlanRepository):
                 "approval": False,
                 "verdict": "NOT_EVALUATED",
             }
-        ).model_dump(by_alias=True)
+        ).model_dump(by_alias=True, exclude_none=True)
         request_hash = fingerprint(payload.model_dump())
         row = {n: document[n] for n in ("id", "project_id", "plan_id", "created_at_ms")}
         row.update(owner_id=owner, request_hash=request_hash, document=document, encrypted_bundle=token, receipt_hash=fingerprint({"owner_id": owner, "request_hash": request_hash, "document": document}))

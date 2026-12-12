@@ -80,6 +80,82 @@ def open_url(path, receipt):
 
 
 @pytest.mark.asyncio
+async def test_v2_export_source_is_pinned_and_revocation_blocks_new_export(api, monkeypatch, tmp_path):
+    import base64
+    from uuid import uuid4
+
+    from test_evaluation_plans import draft, limits
+
+    from app.evaluation.datasets import DatasetImport, SourceDeclaration, parse_samples
+    from app.evaluation.material_candidate_store import MaterialCandidateArtifactStore
+    from app.evaluation.plan_repository import PlanRepository
+    from app.evaluation.plans import PlanCreate
+    from app.evaluation.reference_repository import ReferenceRepository
+    from app.evaluation.references import ReferenceContentInput, ReferenceSourceDTO, input_snapshot_hash
+    from app.evaluation.repository import Conflict as RepositoryConflict
+    from app.evaluation.repository import EvaluationRepository
+
+    client, app, base, _ = api
+    path, legacy_payload = await setup_plan(api, monkeypatch)
+    legacy_response = await client.post(path, json=legacy_payload)
+    assert legacy_response.status_code == 200
+    legacy_plan = legacy_response.json()
+    owner = OWNER
+    project_id = base.rsplit("/", 1)[1]
+    evaluation_repo = EvaluationRepository(app.state.evaluation_repo.sf)
+    dataset = await evaluation_repo.create_dataset(owner, project_id, "V2 export", "baseline", SourceDeclaration(label="Synthetic", reference="fixture:export", authorization_basis="Synthetic", attested=True))
+    inputs = parse_samples(DatasetImport(revision=1, format="json", content='[{"sample_id":"q1","input":"Pinned export input","source_ref":"record:export"}]'))
+    imported = await evaluation_repo.replace_samples(owner, project_id, dataset["id"], dataset["revision"], inputs)
+    input_revision = await evaluation_repo.freeze_input_snapshot(owner, project_id, dataset["id"], imported["revision"], input_snapshot_hash(inputs), str(uuid4()))
+    store = MaterialCandidateArtifactStore(tmp_path / "export-reference-artifacts", base64.b64encode(b"e" * 32))
+    references = ReferenceRepository(evaluation_repo.sf, store)
+    reference = await references.create_reference_candidate(
+        owner, project_id, input_revision["id"], "q1", str(uuid4()), ReferenceContentInput(plain_text="Export approved answer"), ReferenceSourceDTO(label="Synthetic", reference="fixture:gold", authorization_basis="Synthetic", attested=True)
+    )
+    await references.record_reference_decision(owner, project_id, reference.id, 0, "approved", "Synthetic review", str(uuid4()))
+    ref_set = await references.build_reference_set(owner, project_id, input_revision["id"], ("q1",), str(uuid4()))
+    source = legacy_plan["definition"]
+    plan_payload = draft(
+        {"id": source["request_version_id"], "protected_hash": source["request_protected_hash"]},
+        {"id": dataset["id"], "revision": imported["revision"], "content_hash": imported["content_hash"]},
+        limits=limits(request_count=1),
+        version_label="V2 export pinned",
+        input_revision_id=input_revision["id"],
+        input_hash=input_revision["input_hash"],
+        reference_set_id=ref_set.id,
+        reference_set_revision=ref_set.revision,
+        reference_set_hash=ref_set.reference_set_hash,
+        reference_required=True,
+    )
+    plan = await PlanRepository(evaluation_repo.sf).create_plan(owner, project_id, legacy_plan["component_id"], PlanCreate.model_validate(plan_payload))
+    grant = {
+        "id": uuid4().hex,
+        "owner_id": owner,
+        "project_id": project_id,
+        "plan_id": plan["id"],
+        "plan_hash": plan["definition_hash"],
+        "recipient_id": RECIPIENT,
+        "tier": "baseline_inputs",
+        "expires_at_ms": 1_000_000,
+        "target_origin": "https://example.test:443",
+        "off_platform_authorized": True,
+    }
+    repo = ExportRepository(evaluation_repo.sf, policy=ExportPolicy(enabled=True, software_archive_sha256=SOFTWARE, grants=[grant]), protection=ExportProtection(Fernet.generate_key()), clock_ms=lambda: 10_000)
+    request = ExportCreate.model_validate(
+        {"plan_id": plan["id"], "plan_hash": plan["definition_hash"], "grant_id": grant["id"], "recipient_id": RECIPIENT, "tier": "baseline_inputs", "confirmed": True, "data_use_confirmed": True, "external_controls_acknowledged": True}
+    )
+    async with repo.sf() as session:
+        snapshot = await repo._snapshot(session, owner, project_id, request)
+    assert snapshot["resolved_snapshots"]["input_samples"][0]["input"] == "Pinned export input"
+    assert "expected" not in snapshot["resolved_snapshots"]["input_samples"][0]
+
+    await references.record_reference_decision(owner, project_id, reference.id, 1, "revoked", "Synthetic source withdrawn", str(uuid4()))
+    with pytest.raises(RepositoryConflict):
+        async with repo.sf() as session:
+            await repo._snapshot(session, owner, project_id, request)
+
+
+@pytest.mark.asyncio
 async def test_http_export_real_local_cli_and_original_id(api, monkeypatch, tmp_path):
     client, _, _, _ = api
     repo, path, payload, plan = await setup_export(api, monkeypatch)

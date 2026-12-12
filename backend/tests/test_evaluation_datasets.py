@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -9,6 +10,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.evaluation.datasets import DatasetImport, SourceDeclaration, parse_samples
+from app.evaluation.references import input_snapshot_hash
 from app.evaluation.repository import Conflict, EvaluationRepository, NotFound
 from app.evaluation.schema import upgrade_evaluation_schema
 
@@ -182,7 +184,7 @@ async def test_app_migrations_coexist_with_harness_restart(tmp_path):
         await upgrade_evaluation_schema(get_engine())
         assert (await EvaluationRepository(get_session_factory()).list_projects("owner"))[0]["id"] == created["id"]
         async with get_engine().connect() as conn:
-            assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar() == "eval_0033"
+            assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar() == "eval_0034"
             assert (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar() != "eval_0001"
     finally:
         await close_engine()
@@ -237,6 +239,64 @@ async def test_dataset_without_reference_can_be_imported_read_and_frozen(repo):
 
     frozen = await repository.freeze("owner", project["id"], dataset["id"], imported["revision"], imported["content_hash"])
     assert frozen["status"] == "frozen"
+
+
+@pytest.mark.asyncio
+async def test_v2_input_freeze_copies_exact_input_rows_and_survives_draft_replacement(repo):
+    repository, engine = repo
+    project = await repository.create_project("owner", "Synthetic project")
+    dataset = await repository.create_dataset("owner", project["id"], "QA", "baseline", source())
+    original_samples = samples()
+    imported = await repository.replace_samples("owner", project["id"], dataset["id"], dataset["revision"], original_samples)
+
+    operation_id = str(uuid4())
+    frozen = await repository.freeze_input_snapshot("owner", project["id"], dataset["id"], imported["revision"], input_snapshot_hash(original_samples), operation_id)
+    assert frozen["operation_id"] == operation_id
+    assert await repository.get_input_snapshot_by_operation_id("owner", project["id"], operation_id) == frozen
+    assert await repository.get_input_snapshot_by_operation_id("owner", project["id"], str(uuid4())) is None
+    with pytest.raises(Conflict):
+        await repository.freeze_input_snapshot("owner", project["id"], dataset["id"], imported["revision"], input_snapshot_hash(original_samples), operation_id)
+    assert frozen["revision"] == imported["revision"]
+    assert frozen["sample_count"] == 1
+    assert frozen["schema_version"] == "qa-input-snapshot.v2"
+    assert frozen["input_hash"] == input_snapshot_hash(original_samples)
+    assert (await repository.get_dataset("owner", project["id"], dataset["id"]))["status"] == "draft"
+
+    await repository.replace_samples("owner", project["id"], dataset["id"], imported["revision"], samples(content("Changed input", "Changed expected")))
+    async with engine.connect() as connection:
+        header = (await connection.execute(text("SELECT dataset_id, revision, input_hash FROM evaluation_input_revisions WHERE id = :id"), {"id": frozen["id"]})).mappings().one()
+        rows = (await connection.execute(text("SELECT sample_id, input, source_ref, slice_tag FROM evaluation_input_revision_samples WHERE input_revision_id = :id ORDER BY sample_id"), {"id": frozen["id"]})).mappings().all()
+    assert dict(header) == {"dataset_id": dataset["id"], "revision": imported["revision"], "input_hash": frozen["input_hash"]}
+    assert [dict(row) for row in rows] == [{"sample_id": "q1", "input": "Synthetic question", "source_ref": "record:1", "slice_tag": "default"}]
+    from app.evaluation.datasets import QASample
+
+    persisted_samples = [QASample.model_validate(dict(row)) for row in rows]
+    assert input_snapshot_hash(persisted_samples) == header["input_hash"]
+
+
+@pytest.mark.asyncio
+async def test_v2_input_freeze_rejects_wrong_hash_and_owner_without_partial_rows(repo):
+    repository, engine = repo
+    project = await repository.create_project("owner", "Synthetic project")
+    dataset = await repository.create_dataset("owner", project["id"], "QA", "baseline", source())
+    imported = await repository.replace_samples("owner", project["id"], dataset["id"], dataset["revision"], samples())
+
+    with pytest.raises(Conflict):
+        await repository.freeze_input_snapshot("owner", project["id"], dataset["id"], imported["revision"], "0" * 64, str(uuid4()))
+    with pytest.raises(NotFound):
+        await repository.freeze_input_snapshot("other", project["id"], dataset["id"], imported["revision"], input_snapshot_hash(samples()), str(uuid4()))
+    with pytest.raises(NotFound):
+        await repository.get_input_snapshot_by_operation_id("other", project["id"], str(uuid4()))
+
+    async with engine.begin() as connection:
+        await connection.exec_driver_sql("CREATE TRIGGER fail_dat02_input_sample_insert BEFORE INSERT ON evaluation_input_revision_samples BEGIN SELECT RAISE(ABORT, 'synthetic sample insert failure'); END")
+    with pytest.raises(Conflict):
+        await repository.freeze_input_snapshot("owner", project["id"], dataset["id"], imported["revision"], input_snapshot_hash(samples()), str(uuid4()))
+    async with engine.begin() as connection:
+        await connection.exec_driver_sql("DROP TRIGGER fail_dat02_input_sample_insert")
+    async with engine.connect() as connection:
+        assert (await connection.execute(text("SELECT COUNT(*) FROM evaluation_input_revisions"))).scalar_one() == 0
+        assert (await connection.execute(text("SELECT COUNT(*) FROM evaluation_input_revision_samples"))).scalar_one() == 0
 
 
 @pytest.mark.asyncio

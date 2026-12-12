@@ -11,12 +11,18 @@ from cryptography.fernet import Fernet
 from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from test_dispatch_journal import prepared as prepared
+from test_evaluation_plans import draft, limits
 
 from app.evaluation import tables as t
+from app.evaluation.datasets import DatasetImport, SourceDeclaration, parse_samples
 from app.evaluation.evidence_protection import EvidenceProtection
 from app.evaluation.execution import ExecutionCreate, ExecutionPolicy, ExecutionRepository, QAExecutionWorker
+from app.evaluation.material_candidate_store import MaterialCandidateArtifactStore
+from app.evaluation.plan_repository import PlanCreate
 from app.evaluation.qa_artifact_store import ResponseArtifactStore
 from app.evaluation.qa_attempts import AttemptObservation
+from app.evaluation.reference_repository import ReferenceRepository
+from app.evaluation.references import ReferenceContentInput, ReferenceSourceDTO, input_snapshot_hash
 from app.evaluation.repository import Conflict, NotFound
 
 
@@ -69,6 +75,53 @@ def synthetic_observation(request, *, kind="output_collected", status=200, body_
 async def admit(repo, prepared, **changes):
     _, _, project, plan, _ = prepared
     return await repo.admit("owner", project, uuid4().hex, consent(plan, **changes))
+
+
+@pytest.mark.asyncio
+async def test_v2_execution_resolves_pinned_input_only_and_rejects_revoked_plan(prepared, policy):
+    old, engine, project_id, legacy_plan, _clock = prepared
+    definition = legacy_plan["definition"]
+    component_id = legacy_plan["component_id"]
+    version = {"id": definition["request_version_id"], "protected_hash": definition["request_protected_hash"]}
+    dataset = await old.create_dataset("owner", project_id, "v2 execution", "acceptance", SourceDeclaration(label="Synthetic", reference="fixture:exec", authorization_basis="Synthetic", attested=True))
+    samples = parse_samples(DatasetImport(revision=1, format="json", content='[{"sample_id":"q1","input":"Pinned execution input","expected":"Synthetic legacy text","source_ref":"record:exec"}]'))
+    imported = await old.replace_samples("owner", project_id, dataset["id"], dataset["revision"], samples)
+    input_revision = await old.freeze_input_snapshot("owner", project_id, dataset["id"], imported["revision"], input_snapshot_hash(samples), str(uuid4()))
+    artifacts = MaterialCandidateArtifactStore(Path(engine.url.database).parent / "execution-reference-artifacts", Fernet.generate_key())
+    references = ReferenceRepository(old.sf, artifacts)
+    candidate = await references.create_reference_candidate(
+        "owner",
+        project_id,
+        input_revision["id"],
+        "q1",
+        str(uuid4()),
+        ReferenceContentInput(plain_text="Synthetic approved answer"),
+        ReferenceSourceDTO(label="Synthetic", reference="fixture:approved", authorization_basis="Synthetic", attested=True),
+    )
+    await references.record_reference_decision("owner", project_id, candidate.id, 0, "approved", "Synthetic review", str(uuid4()))
+    reference_set = await references.build_reference_set("owner", project_id, input_revision["id"], ("q1",), str(uuid4()))
+    payload = draft(
+        version,
+        {"id": dataset["id"], "revision": imported["revision"], "content_hash": imported["content_hash"]},
+        limits=limits(request_count=1),
+        input_revision_id=input_revision["id"],
+        input_hash=input_revision["input_hash"],
+        reference_set_id=reference_set.id,
+        reference_set_revision=reference_set.revision,
+        reference_set_hash=reference_set.reference_set_hash,
+        reference_required=True,
+    )
+    plan = await old.create_plan("owner", project_id, component_id, PlanCreate.model_validate(payload))
+    execution = repository(prepared, policy)
+    async with old.sf() as session:
+        snapshot = await execution._execution_snapshot(session, "owner", project_id, plan["id"])
+    assert snapshot[4]["input_samples"][0]["input"] == "Pinned execution input"
+    assert "expected" not in snapshot[4]["input_samples"][0]
+
+    await references.record_reference_decision("owner", project_id, candidate.id, 1, "revoked", "Synthetic authorization withdrawn", str(uuid4()))
+    with pytest.raises(Conflict):
+        async with old.sf() as session:
+            await execution._execution_snapshot(session, "owner", project_id, plan["id"])
 
 
 @pytest.mark.asyncio
@@ -409,7 +462,7 @@ async def test_migration_from_evidence_head_preserves_output_review_and_harness_
         await conn.execute(text("INSERT INTO alembic_version VALUES ('SYNTHETIC_HARNESS_LEDGER')"))
     await upgrade_evaluation_schema(prepared[1])
     async with prepared[1].connect() as conn:
-        assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0033"
+        assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0034"
         assert (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one() == "SYNTHETIC_HARNESS_LEDGER"
         assert not (await conn.execute(select(t.executions))).all()
         output = (await conn.execute(select(t.output_evidence).where(t.output_evidence.c.run_id == run["id"]))).mappings().one()

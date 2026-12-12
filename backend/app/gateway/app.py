@@ -718,6 +718,7 @@ This gateway provides runtime endpoints for agent runs plus custom endpoints for
         evaluation_operations,
         evaluation_performance,
         evaluation_projects,
+        evaluation_references,
         evaluation_review_tasks,
         evaluation_schedules,
         model_management,
@@ -725,6 +726,7 @@ This gateway provides runtime endpoints for agent runs plus custom endpoints for
     )
 
     app.include_router(evaluation_projects.router)
+    app.include_router(evaluation_references.router)
     app.include_router(evaluation_materials.router)
     app.include_router(evaluation_candidates.router)
     app.include_router(evaluation_approval_requests.router)

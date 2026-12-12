@@ -1,14 +1,75 @@
 """Synthetic-only owner-scoped effectiveness result projections."""
 
+import base64
+import json
+from uuid import uuid4
+
 import pytest
 from sqlalchemy import delete, event, insert, update
 from test_dispatch_journal import prepared as prepared
+from test_evaluation_plans import draft, limits
 
 from app.evaluation import tables as t
+from app.evaluation.datasets import DatasetImport, SourceDeclaration, parse_samples
 from app.evaluation.dispatch_journal import JournalLimits, TechnicalObservation
+from app.evaluation.material_candidate_store import MaterialCandidateArtifactStore
+from app.evaluation.plan_repository import PlanCreate
 from app.evaluation.qa_result_cursor import InvalidResultCursor
 from app.evaluation.qa_results import ResultRepository, StaleResultCursor
+from app.evaluation.reference_repository import ReferenceRepository
+from app.evaluation.references import ReferenceContentInput, ReferenceSourceDTO, input_snapshot_hash
 from app.evaluation.repository import NotFound
+
+
+@pytest.mark.asyncio
+async def test_v2_historical_results_keep_denominator_and_hide_revoked_reference_body(prepared, tmp_path):
+    journal, _engine, project, old_plan, _clock = prepared
+    definition = old_plan["definition"]
+    dataset = await journal.create_dataset("owner", project, "v2 historical", "acceptance", SourceDeclaration(label="Synthetic", reference="fixture:history", authorization_basis="Synthetic", attested=True))
+    samples = parse_samples(
+        DatasetImport(revision=1, format="json", content=json.dumps([{"sample_id": "q1", "input": "Historical question", "source_ref": "record:1"}, {"sample_id": "q2", "input": "Historical question two", "source_ref": "record:2"}]))
+    )
+    imported = await journal.replace_samples("owner", project, dataset["id"], dataset["revision"], samples)
+    input_revision = await journal.freeze_input_snapshot("owner", project, dataset["id"], imported["revision"], input_snapshot_hash(samples), str(uuid4()))
+    artifacts = MaterialCandidateArtifactStore(tmp_path / "result-reference-artifacts", base64.b64encode(b"r" * 32))
+    references = ReferenceRepository(journal.sf, artifacts)
+    reference_source = ReferenceSourceDTO(label="Synthetic", reference="fixture:approved", authorization_basis="Synthetic", attested=True)
+    reference_ids = []
+    for sample_id in ("q1", "q2"):
+        ref = await references.create_reference_candidate("owner", project, input_revision["id"], sample_id, str(uuid4()), ReferenceContentInput(plain_text="SYNTHETIC_REVOKED_ANSWER"), reference_source)
+        await references.record_reference_decision("owner", project, ref.id, 0, "approved", "Synthetic approval", str(uuid4()))
+        reference_ids.append(ref.id)
+    reference_set = await references.build_reference_set("owner", project, input_revision["id"], ("q1", "q2"), str(uuid4()))
+    plan = await journal.create_plan(
+        "owner",
+        project,
+        old_plan["component_id"],
+        PlanCreate.model_validate(
+            draft(
+                {"id": definition["request_version_id"], "protected_hash": definition["request_protected_hash"]},
+                {"id": dataset["id"], "revision": imported["revision"], "content_hash": imported["content_hash"]},
+                limits=limits(request_count=2),
+                input_revision_id=input_revision["id"],
+                input_hash=input_revision["input_hash"],
+                reference_set_id=reference_set.id,
+                reference_set_revision=reference_set.revision,
+                reference_set_hash=reference_set.reference_set_hash,
+                reference_required=True,
+            )
+        ),
+    )
+    run = await journal.record_run("owner", project, plan["id"], plan["definition_hash"], JournalLimits())
+    await references.record_reference_decision("owner", project, reference_ids[0], 1, "revoked", "Synthetic authorization withdrawn", str(uuid4()))
+
+    results = ResultRepository(journal.sf, cursor_secret="synthetic-result-cursor-secret")
+    page = await results.list_cases("owner", project, run["id"], limit=10)
+    assert page["total"] == 2
+    assert [item["case_id"] for item in page["items"]] == ["q1", "q2"]
+    assert [item["reference_status"] for item in page["items"]] == ["revoked", "approved"]
+    assert "SYNTHETIC_REVOKED_ANSWER" not in json.dumps(page)
+    detail = await results.get_run("owner", project, run["id"])
+    assert detail["total"] == 2
+    assert "SYNTHETIC_REVOKED_ANSWER" not in json.dumps(detail)
 
 
 @pytest.mark.asyncio
