@@ -104,13 +104,49 @@ jobs:
               console.close()
           PY
 
-  backend-unit-tests:
+  backend-domain-tests:
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    # The full offline suite now prints ~13.6k passes in ~11-14 minutes before
-    # service startup/cleanup; 20 minutes keeps a slow runner from cancelling a
-    # successful run. This is a capacity bound, not a test timeout.
     timeout-minutes: 20
+    env:
+      UV_FROZEN: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: uv sync --frozen --group dev --extra postgres
+
+      - name: Run DevPilot domain unittest suites
+        working-directory: backend
+        run: make test-devpilot
+
+  backend-pytest-shards:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard_index: 0
+            shard_count: 4
+          - shard_index: 1
+            shard_count: 4
+          - shard_index: 2
+            shard_count: 4
+          - shard_index: 3
+            shard_count: 4
 
     services:
       postgres:
@@ -139,6 +175,9 @@ jobs:
     env:
       UV_FROZEN: "1"
       TEST_POSTGRES_URI: postgresql://deerflow:deerflow@localhost:5432/deerflow_test?sslmode=disable
+      PYTHONPATH: .
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: "1"
 
     steps:
       - name: Checkout
@@ -156,28 +195,32 @@ jobs:
         working-directory: backend
         run: uv sync --frozen --group dev --extra postgres
 
-      - name: Run unit tests of backend
+      - name: Run pytest shard ${{ matrix.shard_index }} of ${{ matrix.shard_count }}
         working-directory: backend
         env:
-          # Expose the job's Postgres service to the cross-pod dedupe integration
-          # tests (issue #4120), which read DEDUPE_TEST_POSTGRES_URL. Without this
-          # mapping those tests silently skip and the headline capability is never
-          # exercised in CI.
+          # Keep the cross-pod dedupe integration tests connected to Postgres.
           DEDUPE_TEST_POSTGRES_URL: ${{ env.TEST_POSTGRES_URI }}
-          PYTEST_ADDOPTS: --junitxml=pytest-results.xml
-        run: make test
+          PYTEST_ADDOPTS: --junitxml=pytest-results-${{ matrix.shard_index }}.xml
+        run: >-
+          uv run pytest -m "not live" tests/ -v
+          -p pytest_ci_shard
+          --ci-shard-index ${{ matrix.shard_index }}
+          --ci-shard-count ${{ matrix.shard_count }}
 
       - name: Annotate failed backend test names
         if: failure()
         working-directory: backend
+        env:
+          SHARD_INDEX: ${{ matrix.shard_index }}
         run: |
           python - <<'PY'
           from pathlib import Path
+          import os
           import xml.etree.ElementTree as ET
 
-          report = Path("pytest-results.xml")
+          report = Path(f"pytest-results-{os.environ['SHARD_INDEX']}.xml")
           if not report.is_file():
-              print("::warning::Backend pytest report unavailable; inspect the preceding setup/domain test step.")
+              print("::warning::Backend pytest report unavailable; inspect the preceding setup/test step.")
               raise SystemExit(0)
 
           def escape(value):
@@ -187,7 +230,7 @@ jobs:
               case for case in ET.parse(report).iter("testcase")
               if case.find("failure") is not None or case.find("error") is not None
           ]
-          print(f"Backend pytest failed/error cases: {len(failures)}")
+          print(f"Backend pytest shard {os.environ['SHARD_INDEX']} failed/error cases: {len(failures)}")
           for case in failures[:20]:
               # Expose identities only, never captured stdout, exception text or locals.
               identity = f"{case.get('classname', '')}::{case.get('name', '')}"[:512]
@@ -195,6 +238,24 @@ jobs:
           if len(failures) > 20:
               print(f"::error::Additional backend failed/error cases: {len(failures) - 20}")
           PY
+
+  backend-unit-tests:
+    if: always() && github.event.pull_request.draft == false
+    needs:
+      - backend-domain-tests
+      - backend-pytest-shards
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require complete backend suite
+        env:
+          DOMAIN_RESULT: ${{ needs.backend-domain-tests.result }}
+          PYTEST_RESULT: ${{ needs.backend-pytest-shards.result }}
+        run: |
+          if [[ "$DOMAIN_RESULT" != "success" || "$PYTEST_RESULT" != "success" ]]; then
+            echo "Backend suite incomplete: domain=$DOMAIN_RESULT pytest-shards=$PYTEST_RESULT"
+            exit 1
+          fi
+          echo "All domain unittest suites and pytest shards succeeded."
 
   local-qa-distribution:
     # Software-only distribution. All target/DNS/socket activity is synthetic.
