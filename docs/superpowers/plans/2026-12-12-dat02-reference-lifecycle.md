@@ -258,28 +258,28 @@
 - Extend v2 `PlanCreate`/`AcceptancePlanCreate` with optional `input_revision_id/input_hash` and `reference_set_id/reference_set_revision/reference_set_hash`.
 - Keep v1 plan DTOs and `qa-json-plan.v1/v2` interpretation intact.
 - Add `resolve_input_snapshot(session, owner, project_id, input_revision_id, expected_hash) -> InputSnapshot` that reads only `evaluation_input_revision_samples`, recomputes the pinned hash, and never falls back to latest legacy samples for v2.
-- Add `validate_reference_binding(session, owner, project_id, definition) -> ReferenceSetDTO` and validate each item’s exact input-revision/sample composite binding.
+- Add `validate_reference_binding(session, owner, project_id, definition) -> ReferenceSetDTO` and validate exact input revision/set ID/revision/hash, complete denominator membership, each exact input-revision/sample binding, and current append-only approval/revocation decisions.
 
-- [ ] **Step 1: Add failing plan tests.**
+- [x] **Step 1: Add failing plan tests.**
 
   Cover optional reference-independent plans, reference-required plans with approved items, candidate/rejected/revoked rejection, missing required items yielding `UNAVAILABLE/BLOCKED` metadata rather than denominator shrinkage, stale set hash conflicts, and v1 plan read compatibility.
 
-- [ ] **Step 2: Run plan tests before implementation.**
+- [x] **Step 2: Run plan tests before implementation.**
 
   ```powershell
   cd backend
   $env:PYTHONPATH='.'
   uv run pytest tests/test_dat02_plan_binding.py tests/test_evaluation_plans.py tests/test_evaluation_plans_router.py -q --tb=short
   ```
-  Expected: new v2 payload fields and validator are unavailable.
+  Initial TDD red observed: the new v2 snapshot fields were rejected as unknown by the existing strict plan DTO.
 
-- [ ] **Step 3: Implement v2 plan definition and binding validation.**
+- [x] **Step 3: Implement v2 plan definition and binding validation.**
 
   Validate the input revision/hash independently from the reference set. For reference-dependent acceptance metrics, require every required sample to be approved in the bound set at freeze time. Keep the frozen denominator based on input case count, not approved reference count.
 
-- [ ] **Step 4: Verify v1/v2 serialization and commit.**
+- [x] **Step 4: Verify v1/v2 serialization and commit.**
 
-  Assert that v1 plan hashes/definitions serialize exactly as before, while v2 definitions include explicit snapshot schema/version and reference-set binding. Run the focused tests and commit.
+  Assert v1 plans remain byte-for-byte unchanged in the existing serialization regressions; v2 plan definitions bind pinned input/reference IDs, revisions and hashes, and compute their denominator from immutable input rows. A reference-required plan fails if any current decision is revoked. Focused tests passed; PostgreSQL parity remains a separate gate.
 
 ## Task 6: Enforce Snapshot and Reference Gates in All Consumers
 

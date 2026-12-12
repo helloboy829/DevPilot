@@ -168,7 +168,7 @@ class ExecutionRepository(EvidenceRepository):
             return frozen
 
         frozen = await asyncio.to_thread(open_request)
-        settings = PlanCreate.model_validate({**{k: definition[k] for k in PlanCreate.model_fields if k != "confirmed"}, "confirmed": True})
+        settings = PlanCreate.model_validate({**{k: definition[k] for k in PlanCreate.model_fields if k != "confirmed" and k in definition}, "confirmed": True})
         if await asyncio.to_thread(_preflight, frozen, inputs, settings) != definition["preflight"]:
             raise Conflict
         config = self.config_getter() if self.config_getter else None

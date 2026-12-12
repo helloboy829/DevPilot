@@ -1393,6 +1393,7 @@ evaluation_input_revisions = Table(
     Column("project_id", String(64), nullable=False),
     Column("dataset_id", String(64), nullable=False),
     Column("revision", Integer, nullable=False),
+    Column("source_dataset_hash", String(64), nullable=False),
     Column("input_hash", String(64), nullable=False),
     Column("sample_count", Integer, nullable=False),
     Column("schema_version", String(32), nullable=False),
@@ -1406,6 +1407,7 @@ evaluation_input_revisions = Table(
     CheckConstraint("revision >= 1 AND sample_count BETWEEN 1 AND 500", name="ck_eval_input_revision_counts"),
     CheckConstraint("length(operation_id) = 36", name="ck_eval_input_revision_operation"),
     CheckConstraint("schema_version = 'qa-input-snapshot.v2'", name="ck_eval_input_revision_schema"),
+    CheckConstraint("length(source_dataset_hash) = 64 AND source_dataset_hash = lower(source_dataset_hash)", name="ck_eval_input_revision_source_hash"),
     CheckConstraint("length(input_hash) = 64 AND input_hash = lower(input_hash)", name="ck_eval_input_revision_hash"),
 )
 Index("ix_eval_input_revision_dataset", evaluation_input_revisions.c.project_id, evaluation_input_revisions.c.dataset_id, evaluation_input_revisions.c.revision)

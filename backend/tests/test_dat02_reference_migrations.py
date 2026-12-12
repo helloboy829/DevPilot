@@ -92,7 +92,7 @@ async def test_dat02_v2_snapshot_schema_pins_input_and_reference_rows(engine):
 
         input_revision_columns, input_columns, reference_columns, set_columns, audit_columns, operation_columns, sample_pk, sample_uniques, set_item_fks = await connection.run_sync(inspect_contract)
 
-    assert "operation_id" in input_revision_columns
+    assert {"operation_id", "source_dataset_hash", "input_hash", "revision", "sample_count"} <= input_revision_columns
     assert input_columns == {"input_revision_id", "project_id", "sample_id", "input", "source_ref", "slice_tag"}
     assert "status" not in reference_columns
     assert {"operation_id", "source_sha256", "content_sha256", "content_bytes", "artifact_id"} <= reference_columns
@@ -182,8 +182,9 @@ async def test_dat02_migration_is_additive_and_reversible(engine):
         await connection.execute(
             text(
                 "INSERT INTO evaluation_input_revisions "
-                "(id, operation_id, project_id, dataset_id, revision, input_hash, sample_count, schema_version, created_by, created_at) "
+                "(id, operation_id, project_id, dataset_id, revision, source_dataset_hash, input_hash, sample_count, schema_version, created_by, created_at) "
                 "VALUES ('input-r1', '00000000-0000-4000-8000-000000000003', 'project-dat02', 'dataset-dat02', 1, "
+                "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', "
                 "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 'qa-input-snapshot.v2', 'owner', 'now')"
             )
         )

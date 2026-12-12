@@ -43,7 +43,7 @@ def store(repo):
 async def pair(captured, **changes):
     first = await complete(captured)
     repo, _, project, plan, _, _, clock = captured
-    settings = {key: plan["definition"][key] for key in PlanCreate.model_fields if key != "confirmed"}
+    settings = {key: plan["definition"][key] for key in PlanCreate.model_fields if key != "confirmed" and key in plan["definition"]}
     newer = await repo.create_plan("owner", project, plan["component_id"], PlanCreate.model_validate({**settings, "version_label": "Synthetic v2", "confirmed": True, **changes}))
     clock["ms"] += 1000
     second = await completed_run(repo, project, newer)
@@ -284,7 +284,7 @@ async def test_distinct_component_or_frozen_dataset_never_comparable(captured):
     dataset = await repo.create_dataset("owner", project, "Synthetic other data", "acceptance", SourceDeclaration(label="Synthetic", reference="synthetic://local", authorization_basis="Synthetic", attested=True))
     dataset = await repo.replace_samples("owner", project, dataset["id"], dataset["revision"], [QASample(sample_id=key, input="SYNTHETIC_INPUT", expected="SYNTHETIC_GOLD", source_ref="synthetic://local") for key in ("a", "z")])
     dataset = await repo.freeze("owner", project, dataset["id"], dataset["revision"], dataset["content_hash"])
-    settings = {key: plan["definition"][key] for key in PlanCreate.model_fields if key != "confirmed"}
+    settings = {key: plan["definition"][key] for key in PlanCreate.model_fields if key != "confirmed" and key in plan["definition"]}
     for comp, changes in (
         (component["id"], {"request_version_id": version["id"], "request_protected_hash": version["protected_hash"]}),
         (plan["component_id"], {"dataset_id": dataset["id"], "dataset_revision": dataset["revision"], "dataset_hash": dataset["content_hash"]}),

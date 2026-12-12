@@ -171,7 +171,7 @@ async def test_frozen_threshold_never_substitutes_for_or_blocks_a_missing_decisi
 
     evidence, _, project, plan, _, _, _ = captured
     repo = assessments(evidence)
-    fields = {name: plan["definition"][name] for name in AcceptancePlanCreate.model_fields if name not in {"confirmed", "acceptance_criteria"}}
+    fields = {name: plan["definition"][name] for name in AcceptancePlanCreate.model_fields if name not in {"confirmed", "acceptance_criteria"} and name in plan["definition"]}
     fields.update(version_label="Synthetic criteria", confirmed=True, acceptance_criteria={"schema": "qa-effectiveness-criteria.v1", "version_label": "Synthetic", "min_pass_rate_bps": threshold})
     v2 = await repo.create_plan("owner", project, plan["component_id"], AcceptancePlanCreate.model_validate(fields))
     run = await repo.record_run("owner", project, v2["id"], v2["definition_hash"], JournalLimits(max_response_bytes=128, max_total_response_bytes=258))

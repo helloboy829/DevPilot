@@ -10,7 +10,17 @@ from sqlalchemy.exc import IntegrityError
 
 from app.evaluation import tables as t
 from app.evaluation.datasets import QASample, dataset_hash
-from app.evaluation.plans import AcceptancePlanCreate, AcceptancePlanDefinition, PlanCreate, PlanDefinition, PlanPreflightError
+from app.evaluation.plans import (
+    AcceptancePlanCreate,
+    AcceptancePlanDefinition,
+    PlanCreate,
+    PlanDefinition,
+    PlanPreflightError,
+    SnapshotAcceptancePlanDefinition,
+    SnapshotPlanDefinition,
+)
+from app.evaluation.reference_repository import ReferenceRepository
+from app.evaluation.references import ReferenceSetItem, input_snapshot_hash, reference_set_hash
 from app.evaluation.registry import fingerprint, version_key
 from app.evaluation.repository import Conflict, NotFound, now
 from app.evaluation.request_version_repository import RequestVersionRepository
@@ -27,6 +37,135 @@ def _verified_inputs(dataset, rows):
         return tuple(sample.input for sample in sorted(samples, key=lambda sample: sample.sample_id))
     except (ValueError, TypeError, KeyError):
         raise Conflict from None
+
+
+async def resolve_input_snapshot(session, project_id: str, input_revision_id: str, expected_hash: str, dataset_id: str, dataset_revision: int, source_dataset_hash: str):
+    revision = (
+        (
+            await session.execute(
+                select(t.evaluation_input_revisions).where(
+                    t.evaluation_input_revisions.c.id == input_revision_id,
+                    t.evaluation_input_revisions.c.project_id == project_id,
+                    t.evaluation_input_revisions.c.dataset_id == dataset_id,
+                )
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if revision is None or revision["input_hash"] != expected_hash or revision["revision"] != dataset_revision or revision["source_dataset_hash"] != source_dataset_hash or revision["schema_version"] != "qa-input-snapshot.v2":
+        raise Conflict
+    rows = (
+        (
+            await session.execute(
+                select(t.evaluation_input_revision_samples)
+                .where(
+                    t.evaluation_input_revision_samples.c.input_revision_id == input_revision_id,
+                    t.evaluation_input_revision_samples.c.project_id == project_id,
+                )
+                .order_by(t.evaluation_input_revision_samples.c.sample_id)
+                .limit(501)
+            )
+        )
+        .mappings()
+        .all()
+    )
+    try:
+        samples = [QASample.model_validate({key: row[key] for key in ("sample_id", "input", "source_ref", "slice_tag")}) for row in rows]
+    except (ValueError, TypeError):
+        raise Conflict from None
+    if len(samples) != revision["sample_count"] or not samples or len({sample.sample_id for sample in samples}) != len(samples) or input_snapshot_hash(samples) != expected_hash:
+        raise Conflict
+    return revision, tuple(sample.input for sample in samples), tuple(sample.sample_id for sample in samples)
+
+
+async def validate_reference_binding(session, project_id: str, input_revision_id: str, expected_set_id: str, expected_revision: int, expected_hash: str, required: bool):
+    reference_set = (
+        (
+            await session.execute(
+                select(t.evaluation_reference_sets).where(
+                    t.evaluation_reference_sets.c.id == expected_set_id,
+                    t.evaluation_reference_sets.c.project_id == project_id,
+                    t.evaluation_reference_sets.c.input_revision_id == input_revision_id,
+                    t.evaluation_reference_sets.c.revision == expected_revision,
+                    t.evaluation_reference_sets.c.reference_set_hash == expected_hash,
+                )
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if reference_set is None:
+        raise Conflict
+    item_rows = (
+        (
+            await session.execute(
+                select(t.evaluation_reference_set_items)
+                .where(
+                    t.evaluation_reference_set_items.c.reference_set_id == expected_set_id,
+                    t.evaluation_reference_set_items.c.project_id == project_id,
+                    t.evaluation_reference_set_items.c.input_revision_id == input_revision_id,
+                )
+                .order_by(t.evaluation_reference_set_items.c.sample_id)
+            )
+        )
+        .mappings()
+        .all()
+    )
+    try:
+        items = [
+            ReferenceSetItem(
+                sample_id=row["sample_id"],
+                reference_revision_id=row["reference_revision_id"],
+                status=row["status"],
+                content_sha256=row["content_sha256"],
+            )
+            for row in item_rows
+        ]
+    except ValueError:
+        raise Conflict from None
+    input_sample_ids = (
+        (
+            await session.execute(
+                select(t.evaluation_input_revision_samples.c.sample_id)
+                .where(
+                    t.evaluation_input_revision_samples.c.input_revision_id == input_revision_id,
+                    t.evaluation_input_revision_samples.c.project_id == project_id,
+                )
+                .order_by(t.evaluation_input_revision_samples.c.sample_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if len(items) != reference_set["item_count"] or tuple(item.sample_id for item in items) != tuple(input_sample_ids) or reference_set_hash(items) != expected_hash:
+        raise Conflict
+    for item in items:
+        if item.reference_revision_id is None:
+            if required:
+                raise Conflict
+            continue
+        revision = (
+            (
+                await session.execute(
+                    select(t.evaluation_reference_revisions).where(
+                        t.evaluation_reference_revisions.c.id == item.reference_revision_id,
+                        t.evaluation_reference_revisions.c.project_id == project_id,
+                        t.evaluation_reference_revisions.c.input_revision_id == input_revision_id,
+                        t.evaluation_reference_revisions.c.sample_id == item.sample_id,
+                        t.evaluation_reference_revisions.c.content_sha256 == item.content_sha256,
+                    )
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if revision is None:
+            raise Conflict
+        status, _decision_revision = await ReferenceRepository._decision_state(session, dict(revision))
+        if status == "revoked" or (required and (item.status != "approved" or status != "approved")):
+            raise Conflict
+    return reference_set
 
 
 def _preflight(frozen, inputs, payload):
@@ -55,8 +194,11 @@ class PlanRepository(RequestVersionRepository):
     async def create_plan(self, owner, project_id, component_id, payload: PlanCreate | AcceptancePlanCreate):
         with_criteria = isinstance(payload, AcceptancePlanCreate)
         create_model = AcceptancePlanCreate if with_criteria else PlanCreate
-        definition_model = AcceptancePlanDefinition if with_criteria else PlanDefinition
-        payload = create_model.model_validate(payload.model_dump(by_alias=True))
+        if payload.input_revision_id is not None:
+            definition_model = SnapshotAcceptancePlanDefinition if with_criteria else SnapshotPlanDefinition
+        else:
+            definition_model = AcceptancePlanDefinition if with_criteria else PlanDefinition
+        payload = create_model.model_validate(payload.model_dump(by_alias=True, exclude_none=True))
         try:
             async with self.sf.begin() as session:
                 await self._linked_component(session, owner, project_id, component_id)
@@ -64,28 +206,62 @@ class PlanRepository(RequestVersionRepository):
                 if version["component_id"] != component_id:
                     raise NotFound
                 dataset = await self._dataset(session, owner, project_id, payload.dataset_id)
-                if dataset["status"] != "frozen" or dataset["revision"] != payload.dataset_revision or dataset["content_hash"] != payload.dataset_hash or version["protected_hash"] != payload.request_protected_hash:
+                if version["protected_hash"] != payload.request_protected_hash:
                     raise Conflict
-                # Outer join catches missing gold rows instead of silently omitting inputs.
-                rows = (
-                    (
-                        await session.execute(
-                            select(t.samples.c.sample_id, t.samples.c.input, t.samples.c.source_ref, t.samples.c.slice_tag, t.references.c.expected)
-                            .outerjoin(t.references, (t.samples.c.dataset_id == t.references.c.dataset_id) & (t.samples.c.sample_id == t.references.c.sample_id))
-                            .where(t.samples.c.dataset_id == dataset["id"])
-                            .limit(501)
+                if payload.input_revision_id is None:
+                    if dataset["status"] != "frozen" or dataset["revision"] != payload.dataset_revision or dataset["content_hash"] != payload.dataset_hash:
+                        raise Conflict
+                    # The legacy path deliberately preserves its v1 expected-inclusive hash behavior.
+                    rows = (
+                        (
+                            await session.execute(
+                                select(t.samples.c.sample_id, t.samples.c.input, t.samples.c.source_ref, t.samples.c.slice_tag, t.references.c.expected)
+                                .outerjoin(t.references, (t.samples.c.dataset_id == t.references.c.dataset_id) & (t.samples.c.sample_id == t.references.c.sample_id))
+                                .where(t.samples.c.dataset_id == dataset["id"])
+                                .limit(501)
+                            )
                         )
+                        .mappings()
+                        .all()
                     )
-                    .mappings()
-                    .all()
-                )
-                inputs = await asyncio.to_thread(_verified_inputs, dataset, rows)
+                    inputs = await asyncio.to_thread(_verified_inputs, dataset, rows)
+                    sample_ids = ()
+                else:
+                    _input_revision, inputs, sample_ids = await resolve_input_snapshot(
+                        session,
+                        project_id,
+                        payload.input_revision_id,
+                        payload.input_hash,
+                        dataset["id"],
+                        payload.dataset_revision,
+                        payload.dataset_hash,
+                    )
+                    if payload.reference_set_id is not None:
+                        await validate_reference_binding(
+                            session,
+                            project_id,
+                            payload.input_revision_id,
+                            payload.reference_set_id,
+                            payload.reference_set_revision,
+                            payload.reference_set_hash,
+                            payload.reference_required is True,
+                        )
+                    elif payload.reference_required is True:
+                        raise Conflict
                 frozen = await self._open_request_row(session, owner, version)
                 checked = await asyncio.to_thread(_preflight, frozen, inputs, payload)
                 definition = definition_model.model_validate(
                     {
-                        **payload.model_dump(exclude={"confirmed"}, by_alias=True),
-                        "schema": "qa-json-plan.v2" if with_criteria else "qa-json-plan.v1",
+                        **payload.model_dump(exclude={"confirmed"}, by_alias=True, exclude_none=True),
+                        "schema": ("qa-json-plan.v4" if payload.input_revision_id is not None and with_criteria else "qa-json-plan.v3" if payload.input_revision_id is not None else "qa-json-plan.v2" if with_criteria else "qa-json-plan.v1"),
+                        **(
+                            {
+                                "input_snapshot_schema_version": "qa-input-snapshot.v2",
+                                "reference_set_schema_version": "qa-reference-set.v2" if payload.reference_set_id is not None else None,
+                            }
+                            if payload.input_revision_id is not None
+                            else {}
+                        ),
                         "scope": "frozen_definition_only",
                         "project_id": project_id,
                         "component_id": component_id,
@@ -95,7 +271,7 @@ class PlanRepository(RequestVersionRepository):
                         "evaluation_policy": "human_review_required.v1",
                         "preflight": checked,
                     }
-                ).model_dump(by_alias=True)
+                ).model_dump(by_alias=True, exclude_none=True)
                 row = {
                     "id": uuid4().hex,
                     "project_id": project_id,
@@ -122,8 +298,15 @@ class PlanRepository(RequestVersionRepository):
             definition = row["definition"]
             if not isinstance(definition, dict):
                 raise ValueError
-            model = AcceptancePlanDefinition if definition.get("schema") == "qa-json-plan.v2" else PlanDefinition
-            validated = model.model_validate(definition).model_dump(by_alias=True)
+            model = {
+                "qa-json-plan.v1": PlanDefinition,
+                "qa-json-plan.v2": AcceptancePlanDefinition,
+                "qa-json-plan.v3": SnapshotPlanDefinition,
+                "qa-json-plan.v4": SnapshotAcceptancePlanDefinition,
+            }.get(definition.get("schema"))
+            if model is None:
+                raise ValueError
+            validated = model.model_validate(definition).model_dump(by_alias=True, exclude_none=True)
             if definition != validated or not hmac.compare_digest(fingerprint(validated), row["definition_hash"]):
                 raise ValueError
             for name in ("project_id", "component_id", "request_version_id", "dataset_id", "version_label", "scope"):

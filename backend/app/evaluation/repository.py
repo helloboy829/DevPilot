@@ -220,6 +220,7 @@ class EvaluationRepository:
                     "project_id": project_id,
                     "dataset_id": dataset_id,
                     "revision": revision,
+                    "source_dataset_hash": dataset["content_hash"],
                     "input_hash": input_hash,
                     "sample_count": len(persisted),
                     "schema_version": "qa-input-snapshot.v2",

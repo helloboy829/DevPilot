@@ -470,7 +470,7 @@ async def test_dispatch_tokens_are_hashed_not_stored_in_plaintext(prepared):
 
 async def other_plan(prepared, **changes):
     repo, _, project, plan, _ = prepared
-    fields = {key: plan["definition"][key] for key in PlanCreate.model_fields if key != "confirmed"}
+    fields = {key: plan["definition"][key] for key in PlanCreate.model_fields if key != "confirmed" and key in plan["definition"]}
     fields.update(version_label="Other synthetic plan", confirmed=True)
     fields["limits"] = {**fields["limits"], **changes}
     return await repo.create_plan("owner", project, plan["component_id"], PlanCreate.model_validate(fields))
