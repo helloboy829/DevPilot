@@ -27,7 +27,8 @@ from app.evaluation import tables as t
 from app.evaluation.datasets import StrictDTO
 from app.evaluation.dispatch_journal import JournalLimits, _positive_int
 from app.evaluation.execution_safety import classify_held_reservation
-from app.evaluation.plan_repository import _preflight, _verified_inputs, resolve_plan_snapshots
+from app.evaluation.plan_repository import _preflight, _verified_inputs
+from app.evaluation.plan_snapshots import resolve_plan_snapshots
 from app.evaluation.plans import PlanCreate
 from app.evaluation.qa_attempts import AttemptCaptureState, AttemptObservation, collect_json_attempt
 from app.evaluation.qa_evidence import EvidenceRepository

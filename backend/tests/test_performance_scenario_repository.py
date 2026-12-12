@@ -8,7 +8,7 @@ from test_dispatch_journal import prepared as prepared
 from test_evaluation_plans import draft, limits
 
 from app.evaluation import tables as t
-from app.evaluation.datasets import QASample, SourceDeclaration
+from app.evaluation.datasets import DatasetImport, QASample, SourceDeclaration, parse_samples
 from app.evaluation.material_candidate_store import MaterialCandidateArtifactStore
 from app.evaluation.performance_run_repository import PerformanceRunRepository
 from app.evaluation.performance_scenario_repository import PerformanceScenarioRepository
@@ -99,6 +99,17 @@ async def test_v2_scenario_uses_pinned_cases_and_blocks_new_scenario_after_refer
         reference_required=True,
     )
     plan = await repo.create_plan("owner", project_id, component_id, PlanCreate.model_validate(plan_payload))
+    await repo.replace_samples(
+        "owner",
+        project_id,
+        dataset["id"],
+        imported["revision"],
+        parse_samples(
+            DatasetImport(
+                revision=1, format="json", content=json.dumps([{"sample_id": "q1", "input": "Changed latest draft", "source_ref": "record:changed"}, {"sample_id": "q2", "input": "Changed latest draft two", "source_ref": "record:changed2"}])
+            )
+        ),
+    )
     scenarios = PerformanceScenarioRepository(repo.sf)
     scenario = await scenarios.create("owner", project_id, component_id, plan["id"], profile())
     assert scenario["definition"]["case_order"] == ["q1", "q2"]

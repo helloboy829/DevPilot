@@ -27,6 +27,7 @@ DAT02_TABLES = {
     "evaluation_reference_set_items",
     "evaluation_reference_access_audit",
     "evaluation_dat02_operations",
+    "evaluation_submission_snapshot_bindings",
 }
 LEGACY_TABLES = {"evaluation_datasets", "evaluation_samples", "evaluation_references", "evaluation_data_audit"}
 
@@ -289,7 +290,7 @@ async def test_dat02_migration_is_additive_and_reversible(engine):
         differences = await connection.run_sync(lambda conn: compare_metadata(MigrationContext.configure(conn, opts={"version_table": "devpilot_alembic_version"}), tables.metadata))
         assert differences == []
         immutable_triggers = await connection.execute(text("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'tr_evaluation_%_immutable_%'"))
-        assert len(immutable_triggers.all()) == 16
+        assert len(immutable_triggers.all()) == 18
 
     await asyncio.to_thread(command.downgrade, migration_config(engine.url), "eval_0033")
     names_after = await table_names(engine)

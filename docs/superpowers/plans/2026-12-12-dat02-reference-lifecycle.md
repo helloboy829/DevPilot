@@ -291,6 +291,7 @@
 - Modify: `backend/app/evaluation/qa_results.py`
 - Modify: `backend/app/evaluation/registry_repository.py`
 - Modify: `backend/app/evaluation/authorized_exports.py`
+- Modify: `backend/app/evaluation/registry_repository.py` and `backend/app/evaluation/registry.py` for inventory-only v2 snapshot binding via a new append-only child table; retain legacy submission table schema and v1 hash behavior unchanged.
 - Test: `backend/tests/test_dat02_consumer_gates.py` plus existing consumer suites.
 
 **Interfaces:**
@@ -310,13 +311,13 @@
   ```
   Initial TDD reds observed: v2 scenario creation failed on the mutable draft gate; journal run creation failed on the same legacy-only check; historical result lookup failed because it required a still-frozen source dataset. These tests failed before their consumer patches.
 
-- [ ] **Step 3: Implement the shared resolver and consumer-specific guards.**
+- [x] **Step 3: Implement the shared resolver and consumer-specific guards.**
 
-  Implemented the shared resolver at plan, scenario, performance-run, dispatch-journal, execution-admission, and effectiveness-result entry points. V1 keeps its existing expected-inclusive validation path. V2 reads immutable input rows, keeps the input denominator, revalidates reference-set snapshots, blocks revoked bindings for new work, and projects only reference status for historical results. Registry, evidence, and authorized-export consumers remain to do.
+  Implemented the shared resolver at plan, scenario, performance-run, dispatch-journal, execution-admission, effectiveness-result, registry-inventory, and authorized-export entry points. V1 keeps its expected-inclusive compatibility path. V2 reads immutable input rows, keeps the input denominator, blocks revoked bindings for new work and any later body reveal, and projects status-only metadata for history. Existing report/evidence archives remain immutable and ordinary projections do not carry the reference body. Evidence review, registry inventory, export receipt, status-only result projection, and explicit reveal denial are covered by synthetic regressions. No reference answer is included in ordinary result/evidence projections or export packages.
 
-- [ ] **Step 4: Run adjacent suites and commit.**
+- [x] **Step 4: Run adjacent suites and commit.**
 
-  Run the focused command, the existing execution/performance/evidence/export suites, Ruff, and `git diff --check`. Commit only after all focused regressions pass.
+  Fresh migration/recovery/plan/reference/router/registry/export/performance/results/evidence focused bundle: **272 passed / 1 skipped** (PostgreSQL parity skipped because `TEST_POSTGRES_URI` is absent). Six v2-specific run/scenario/execution/result/evidence/registry/export regressions: **6 passed**. Ruff check, Ruff format check, and `git diff --check` pass. The separate broad Windows admission suite still has an existing platform-only failure at directory fsync; Linux exact-SHA CI is required before claiming full consumer acceptance.
 
 ## Task 7: Add Frontend Status, Plan Binding, and Reveal Boundaries
 

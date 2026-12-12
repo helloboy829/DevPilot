@@ -8,7 +8,8 @@ from sqlalchemy import insert, select
 from app.evaluation import tables as t
 from app.evaluation.datasets import QASample, dataset_hash
 from app.evaluation.performance_scenarios import PerformanceProfile, build_case_manifest
-from app.evaluation.plan_repository import PlanRepository, resolve_plan_snapshots
+from app.evaluation.plan_repository import PlanRepository
+from app.evaluation.plan_snapshots import resolve_plan_snapshots
 from app.evaluation.registry import fingerprint
 from app.evaluation.repository import Conflict, EvaluationRepository, NotFound, now
 

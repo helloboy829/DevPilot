@@ -22,7 +22,8 @@ from sqlalchemy.exc import DBAPIError
 
 from app.evaluation import tables as t
 from app.evaluation.datasets import StrictDTO
-from app.evaluation.plan_repository import PlanRepository, resolve_plan_snapshots
+from app.evaluation.plan_repository import PlanRepository
+from app.evaluation.plan_snapshots import resolve_plan_snapshots
 from app.evaluation.repository import Conflict, NotFound
 
 

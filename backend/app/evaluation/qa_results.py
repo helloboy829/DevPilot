@@ -9,7 +9,8 @@ from sqlalchemy import and_, func, select
 from sqlalchemy import case as sql_case
 
 from app.evaluation import tables as t
-from app.evaluation.plan_repository import PlanRepository, resolve_plan_snapshots
+from app.evaluation.plan_repository import PlanRepository
+from app.evaluation.plan_snapshots import resolve_plan_snapshots
 from app.evaluation.qa_result_cursor import InvalidResultCursor, StaleResultCursor, decode_cursor, encode_cursor
 from app.evaluation.repository import Conflict, NotFound
 

@@ -23,7 +23,8 @@ from app.evaluation.datasets import QASample, dataset_hash
 from app.evaluation.performance_metrics import summarize_performance_dispatches
 from app.evaluation.performance_scenario_repository import PerformanceScenarioRepository
 from app.evaluation.performance_scenarios import PerformanceProfile, build_case_manifest
-from app.evaluation.plan_repository import PlanRepository, resolve_plan_snapshots
+from app.evaluation.plan_repository import PlanRepository
+from app.evaluation.plan_snapshots import resolve_plan_snapshots
 from app.evaluation.qa_artifact_store import ResponseArtifactStore
 from app.evaluation.qa_evidence import EvidenceAccessCreate
 from app.evaluation.registry import fingerprint

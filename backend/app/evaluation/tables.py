@@ -97,6 +97,32 @@ submissions = Table(
     UniqueConstraint("component_id", "label_key", name="uq_evaluation_submission_label"),
     CheckConstraint("scope = 'inventory_only'", name="ck_evaluation_submission_scope"),
 )
+evaluation_submission_snapshot_bindings = Table(
+    "evaluation_submission_snapshot_bindings",
+    metadata,
+    Column("submission_id", String(64), primary_key=True),
+    Column("project_id", String(64), nullable=False),
+    Column("input_revision_id", String(64), nullable=False),
+    Column("input_hash", String(64), nullable=False),
+    Column("reference_set_id", String(64), nullable=True),
+    Column("reference_set_revision", Integer, nullable=True),
+    Column("reference_set_hash", String(64), nullable=True),
+    ForeignKeyConstraint(["submission_id"], ["evaluation_submissions.id"], name="fk_evaluation_submission_snapshot_parent"),
+    ForeignKeyConstraint(
+        ["input_revision_id", "project_id", "input_hash"], ["evaluation_input_revisions.id", "evaluation_input_revisions.project_id", "evaluation_input_revisions.input_hash"], name="fk_evaluation_submission_input_snapshot"
+    ),
+    ForeignKeyConstraint(
+        ["reference_set_id", "project_id", "reference_set_hash"], ["evaluation_reference_sets.id", "evaluation_reference_sets.project_id", "evaluation_reference_sets.reference_set_hash"], name="fk_evaluation_submission_reference_set"
+    ),
+    CheckConstraint("input_revision_id IS NOT NULL AND length(input_hash) = 64 AND input_hash = lower(input_hash)", name="ck_evaluation_submission_input_binding"),
+    CheckConstraint(
+        "(reference_set_id IS NULL AND reference_set_revision IS NULL AND reference_set_hash IS NULL) OR "
+        "(reference_set_id IS NOT NULL AND reference_set_revision >= 1 AND length(reference_set_hash) = 64 AND reference_set_hash = lower(reference_set_hash))",
+        name="ck_evaluation_submission_reference_binding",
+    ),
+)
+
+
 registry_audit = Table(
     "evaluation_registry_audit",
     metadata,
