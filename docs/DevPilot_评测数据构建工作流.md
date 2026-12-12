@@ -1,6 +1,6 @@
 # DevPilot 评测数据构建与执行工作流
 
-> **DAT-03 当前实现与交付边界（2026-12-12）**：DAT-03A 候选构建已随 PR #9 合并到 `main`，合并基线为 `98f6eb5c6019bdb7feed861c991854ef62e42369`；合并不代表部署或完整 DAT-03 验收。此前隔离分支的 Windows/Python 3.12 全量记录 `13,705 passed / 183 failed / 40 errors / 151 skipped / 11 deselected / 7 subtests`、Blocking IO `68 passed / 4 failed` 与前端 `1,499 passed` 是该历史快照的验证证据，不移用为合并 SHA 结果。当前 PR #8 同步提交 `ab68355d88be828a74ceaf4f791d82c31d19580f` 有 17/17 GitHub check runs success；该 PR 仍开放，结果不代表 DAT-03B 或全流程验收。DAT-03B 人工审核/单项目归档/显式冻结仍未实现，须先完成并批准 DAT-02 reference revision/hash/approval 合同及计划；DAT-03C provider 未授权。详细精确 SHA、Actions、部署边界见[交付状态](DevPilot_Delivery_Status.md)。
+> **DAT-03 当前实现与交付边界（2026-12-12）**：DAT-03A 候选构建已随 PR #9 合并到 `main`（合并基线 `98f6eb5c6019bdb7feed861c991854ef62e42369`），尚未部署或完成 DAT-03 全流程验收。旧隔离候选快照的 Windows/Python 3.12 全量 `13,705 passed / 183 failed / 40 errors / 151 skipped / 11 deselected / 7 subtests`、Blocking IO `68 passed / 4 failed` 与前端 `1,499 passed` 为历史局部证据。PR #9 合并 SHA 的 backend-unit-tests 曾取消；之后当前 main/PR #8 merge SHA `4f4400171c84dea51a8c1ca81b9e01bbc42b3a80` 的 17/17 Actions checks 成功（含完整 backend checks）。DAT-03B 人工审核/单项目归档/显式冻结仍未实现，需先完成 DAT-02 reference revision/hash/approval 合同及计划；DAT-03C provider 未授权。精确状态见[交付状态](DevPilot_Delivery_Status.md)。
 
 > 目标合同，分阶段实现。本段其余内容定义目标行为，不因隔离候选实现存在而成为已交付：项目外候选 → 显式单项目映射 → 人工审核/冻结 → 计划选择组件数据版本 → 受控调用与评估。当前源码/候选/验证/合并/部署事实以[交付状态](DevPilot_Delivery_Status.md)和[实现进度](DevPilot_实现进度与下一步.md)为准。
 
