@@ -1,7 +1,7 @@
 # DAT-02 Reference Lifecycle and Dual-Snapshot Contract
 
 **Date:** 2026-12-12
-**Status:** Revised design for user review; schema/runtime implementation is paused until this storage revision is approved
+**Status:** Approved design; implementation in progress
 **Scope:** Optional reference/expected data, immutable input/reference snapshots, approval/revocation semantics, legacy hash compatibility, and authorization boundaries.
 
 ## 1. Goal
@@ -20,13 +20,13 @@ The target contract below describes new v2 behavior. Until the v2 migration and 
 
 ### 3.1 Input snapshot
 
-An immutable version of the case inputs and provenance, persisted as one immutable revision row plus one immutable `evaluation_input_revision_samples` row per case. The revision row contains its ID, project/dataset IDs, source draft revision, schema version, `input_hash`, sample count, creator, and creation time. A sample row contains `input_revision_id`, `project_id`, `sample_id`, and the v2 input fields `input`, `source_ref`, and `slice_tag`; these fields match the current `QASample` contract after excluding `expected`. Its primary key is `(input_revision_id, sample_id)`, it has a unique key `(input_revision_id, project_id, sample_id)`, and a composite FK binds `(input_revision_id, project_id)` to the owning input revision. Consumers resolve v2 case content only by the pinned `input_revision_id`, never through mutable legacy `evaluation_samples`.
+An immutable version of the case inputs and provenance, persisted as one immutable revision row plus one immutable `evaluation_input_revision_samples` row per case. The revision row contains its ID, unique operation UUID, project/dataset IDs, source draft revision, schema version, `input_hash`, sample count, creator, and creation time. A sample row contains `input_revision_id`, `project_id`, `sample_id`, and the v2 input fields `input`, `source_ref`, and `slice_tag`; these fields match the current `QASample` contract after excluding `expected`. Its primary key is `(input_revision_id, sample_id)`, it has a unique key `(input_revision_id, project_id, sample_id)`, and a composite FK binds `(input_revision_id, project_id)` to the owning input revision. Consumers resolve v2 case content only by the pinned `input_revision_id`, never through mutable legacy `evaluation_samples`.
 
 For v2, `input_hash` is SHA-256 over UTF-8 JSON with `ensure_ascii=true`, sorted object keys, compact separators `(',', ':')`, top-level `{"schema":"qa-input-snapshot.v2","samples":[...]}`, and sample objects sorted by `sample_id`. Each sample object contains exactly `sample_id`, `input`, `source_ref`, and `slice_tag`. It must not include `expected`, reference text, status, revision, or reference hash. A schema change requires a new schema identifier, not a silent canonicalization change.
 
 ### 3.2 Reference revision
 
-An immutable content revision for one case. A row exists only when content exists; it binds to an exact input sample by `(input_revision_id, project_id, sample_id)` and stores revision ID/number, canonical content SHA-256 and byte count, protected artifact ID, source SHA-256, creator, and creation time—never plaintext or lifecycle status. `not_provided` is represented by no revision row and an explicit `not_provided` item in a reference-set snapshot. The canonical `qa-reference-revision.v2` hash covers only these immutable identity/content/source fields, never approval/rejection/revocation status or decision metadata. Changing text or source binding creates a new revision and never overwrites an earlier revision.
+An immutable content revision for one case. A row exists only when content exists; it binds to an exact input sample by `(input_revision_id, project_id, sample_id)` and stores revision ID/number, unique operation UUID, canonical content SHA-256 and byte count, protected artifact ID, source SHA-256, creator, and creation time—never plaintext or lifecycle status. `not_provided` is represented by no revision row and an explicit `not_provided` item in a reference-set snapshot. The canonical `qa-reference-revision.v2` hash covers only these immutable identity/content/source fields, never approval/rejection/revocation status or decision metadata. Changing text or source binding creates a new revision and never overwrites an earlier revision.
 
 The reference lifecycle is:
 
@@ -39,7 +39,7 @@ Approval and rejection are append-only decisions. The effective projection is `c
 
 ### 3.3 Reference-set snapshot
 
-A plan-bindable immutable projection with exactly one item per input sample. Each item contains `sample_id`, the status captured when the set was created (`not_provided`, `candidate`, `approved`, or `rejected`), nullable reference revision ID, and nullable content hash. `not_provided` requires null revision/hash; all content-backed states require both. `revoked` is never written into this immutable snapshot: it is a current status overlay derived from the later append-only revocation decision. Each non-null revision binds through a composite foreign key to an input sample with the exact `(input_revision_id, project_id, sample_id)`. The `reference_set_hash` uses canonical `qa-reference-set.v2` JSON, sorted by `sample_id`, and covers the captured item fields. It is an immutable historical snapshot, not current authorization: every new plan/run/evaluation must separately check the latest append-only decision projection for each bound revision. A set may be absent when reference-based evaluation is not required.
+A plan-bindable immutable projection with its own unique operation UUID and exactly one item per input sample. Each item contains `sample_id`, the status captured when the set was created (`not_provided`, `candidate`, `approved`, or `rejected`), nullable reference revision ID, and nullable content hash. `not_provided` requires null revision/hash; all content-backed states require both. `revoked` is never written into this immutable snapshot: it is a current status overlay derived from the later append-only revocation decision. Each non-null revision binds through a composite foreign key to an input sample with the exact `(input_revision_id, project_id, sample_id)`. The `reference_set_hash` uses canonical `qa-reference-set.v2` JSON, sorted by `sample_id`, and covers the captured item fields. It is an immutable historical snapshot, not current authorization: every new plan/run/evaluation must separately check the latest append-only decision projection for each bound revision. A set may be absent when reference-based evaluation is not required.
 
 ## 4. Dual-snapshot binding
 

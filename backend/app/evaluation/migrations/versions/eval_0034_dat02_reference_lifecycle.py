@@ -8,10 +8,20 @@ down_revision = "eval_0033"
 branch_labels = None
 depends_on = None
 
+IMMUTABLE_TABLES = (
+    "evaluation_input_revisions",
+    "evaluation_input_revision_samples",
+    "evaluation_reference_revisions",
+    "evaluation_reference_decisions",
+    "evaluation_reference_sets",
+    "evaluation_reference_set_items",
+    "evaluation_reference_access_audit",
+)
 
-def _create_immutability_guards(table_names: tuple[str, ...]) -> None:
+
+def _create_immutability_guards() -> None:
     bind = op.get_bind()
-    for table_name in table_names:
+    for table_name in IMMUTABLE_TABLES:
         for action in ("UPDATE", "DELETE"):
             suffix = action.lower()
             trigger = f"tr_{table_name}_immutable_{suffix}"
@@ -27,6 +37,7 @@ def upgrade():
     op.create_table(
         "evaluation_input_revisions",
         sa.Column("id", sa.String(64), primary_key=True),
+        sa.Column("operation_id", sa.String(36), nullable=False),
         sa.Column("project_id", sa.String(64), nullable=False),
         sa.Column("dataset_id", sa.String(64), nullable=False),
         sa.Column("revision", sa.Integer, nullable=False),
@@ -35,44 +46,100 @@ def upgrade():
         sa.Column("schema_version", sa.String(32), nullable=False),
         sa.Column("created_by", sa.String(64), nullable=False),
         sa.Column("created_at", sa.String(40), nullable=False),
-        sa.ForeignKeyConstraint(["project_id", "dataset_id"], ["evaluation_datasets.project_id", "evaluation_datasets.id"], name="fk_eval_input_revision_dataset"),
+        sa.ForeignKeyConstraint(
+            ["project_id", "dataset_id"],
+            ["evaluation_datasets.project_id", "evaluation_datasets.id"],
+            name="fk_eval_input_revision_dataset",
+        ),
+        sa.UniqueConstraint("operation_id", name="uq_eval_input_revision_operation"),
         sa.UniqueConstraint("dataset_id", "revision", name="uq_eval_input_revision_number"),
         sa.UniqueConstraint("id", "project_id", name="uq_eval_input_revision_project"),
-        sa.UniqueConstraint("id", "input_hash", name="uq_eval_input_revision_hash"),
+        sa.UniqueConstraint("id", "project_id", "input_hash", name="uq_eval_input_revision_project_hash"),
         sa.CheckConstraint("revision >= 1 AND sample_count BETWEEN 1 AND 500", name="ck_eval_input_revision_counts"),
-        sa.CheckConstraint("length(input_hash) = 64 AND input_hash = lower(input_hash)", name="ck_eval_input_revision_hash"),
+        sa.CheckConstraint("length(operation_id) = 36", name="ck_eval_input_revision_operation"),
+        sa.CheckConstraint("schema_version = 'qa-input-snapshot.v2'", name="ck_eval_input_revision_schema"),
+        sa.CheckConstraint(
+            "length(input_hash) = 64 AND input_hash = lower(input_hash)",
+            name="ck_eval_input_revision_hash",
+        ),
     )
-    op.create_index("ix_eval_input_revision_dataset", "evaluation_input_revisions", ["project_id", "dataset_id", "revision"])
+    op.create_index(
+        "ix_eval_input_revision_dataset",
+        "evaluation_input_revisions",
+        ["project_id", "dataset_id", "revision"],
+    )
+
+    op.create_table(
+        "evaluation_input_revision_samples",
+        sa.Column("input_revision_id", sa.String(64), primary_key=True),
+        sa.Column("sample_id", sa.String(80), primary_key=True),
+        sa.Column("project_id", sa.String(64), nullable=False),
+        sa.Column("input", sa.Text, nullable=False),
+        sa.Column("source_ref", sa.String(500), nullable=False),
+        sa.Column("slice_tag", sa.String(80), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["input_revision_id", "project_id"],
+            ["evaluation_input_revisions.id", "evaluation_input_revisions.project_id"],
+            name="fk_eval_input_sample_revision",
+        ),
+        sa.UniqueConstraint("input_revision_id", "project_id", "sample_id", name="uq_eval_input_sample_project_case"),
+        sa.CheckConstraint("length(sample_id) BETWEEN 1 AND 80", name="ck_eval_input_sample_id"),
+        sa.CheckConstraint("length(input) BETWEEN 1 AND 10000", name="ck_eval_input_sample_input"),
+        sa.CheckConstraint("length(source_ref) BETWEEN 1 AND 500", name="ck_eval_input_sample_source_ref"),
+        sa.CheckConstraint("length(slice_tag) BETWEEN 1 AND 80", name="ck_eval_input_sample_slice_tag"),
+    )
 
     op.create_table(
         "evaluation_reference_revisions",
         sa.Column("id", sa.String(64), primary_key=True),
+        sa.Column("operation_id", sa.String(36), nullable=False),
         sa.Column("project_id", sa.String(64), nullable=False),
         sa.Column("input_revision_id", sa.String(64), nullable=False),
         sa.Column("sample_id", sa.String(80), nullable=False),
         sa.Column("revision", sa.Integer, nullable=False),
-        sa.Column("status", sa.String(16), nullable=False),
-        sa.Column("content_sha256", sa.String(64), nullable=True),
-        sa.Column("content_bytes", sa.Integer, nullable=True),
-        sa.Column("artifact_id", sa.String(64), nullable=True),
+        sa.Column("content_sha256", sa.String(64), nullable=False),
+        sa.Column("content_bytes", sa.Integer, nullable=False),
+        sa.Column("artifact_id", sa.String(64), nullable=False),
+        sa.Column("source_sha256", sa.String(64), nullable=False),
         sa.Column("created_by", sa.String(64), nullable=False),
         sa.Column("created_at", sa.String(40), nullable=False),
-        sa.ForeignKeyConstraint(["input_revision_id", "project_id"], ["evaluation_input_revisions.id", "evaluation_input_revisions.project_id"], name="fk_eval_reference_revision_input"),
+        sa.ForeignKeyConstraint(
+            ["input_revision_id", "project_id", "sample_id"],
+            [
+                "evaluation_input_revision_samples.input_revision_id",
+                "evaluation_input_revision_samples.project_id",
+                "evaluation_input_revision_samples.sample_id",
+            ],
+            name="fk_eval_reference_revision_input_sample",
+        ),
+        sa.UniqueConstraint("operation_id", name="uq_eval_reference_revision_operation"),
         sa.UniqueConstraint("input_revision_id", "sample_id", "revision", name="uq_eval_reference_revision_number"),
         sa.UniqueConstraint("id", "project_id", "content_sha256", name="uq_eval_reference_revision_hash_binding"),
+        sa.UniqueConstraint(
+            "id",
+            "project_id",
+            "input_revision_id",
+            "sample_id",
+            "content_sha256",
+            name="uq_eval_reference_revision_exact_binding",
+        ),
+        sa.CheckConstraint("length(operation_id) = 36", name="ck_eval_reference_revision_operation"),
         sa.CheckConstraint("revision >= 1", name="ck_eval_reference_revision_number"),
-        sa.CheckConstraint("status IN ('not_provided','candidate','approved','rejected')", name="ck_eval_reference_revision_status"),
+        sa.CheckConstraint("content_bytes BETWEEN 1 AND 1048576", name="ck_eval_reference_revision_content_bytes"),
         sa.CheckConstraint(
-            (
-                "(status = 'not_provided' AND content_sha256 IS NULL AND content_bytes IS NULL AND artifact_id IS NULL) OR "
-                "(status <> 'not_provided' AND content_sha256 IS NOT NULL AND length(content_sha256) = 64 "
-                "AND content_sha256 = lower(content_sha256) AND content_bytes BETWEEN 1 AND 1048576 "
-                "AND artifact_id IS NOT NULL)"
-            ),
-            name="ck_eval_reference_revision_content",
+            "length(content_sha256) = 64 AND content_sha256 = lower(content_sha256)",
+            name="ck_eval_reference_revision_content_hash",
+        ),
+        sa.CheckConstraint(
+            "length(source_sha256) = 64 AND source_sha256 = lower(source_sha256)",
+            name="ck_eval_reference_revision_source_hash",
         ),
     )
-    op.create_index("ix_eval_reference_revision_input_sample", "evaluation_reference_revisions", ["input_revision_id", "sample_id", "revision"])
+    op.create_index(
+        "ix_eval_reference_revision_input_sample",
+        "evaluation_reference_revisions",
+        ["input_revision_id", "sample_id", "revision"],
+    )
 
     op.create_table(
         "evaluation_reference_decisions",
@@ -88,19 +155,34 @@ def upgrade():
         sa.Column("created_at", sa.String(40), nullable=False),
         sa.ForeignKeyConstraint(
             ["reference_revision_id", "project_id", "content_sha256"],
-            ["evaluation_reference_revisions.id", "evaluation_reference_revisions.project_id", "evaluation_reference_revisions.content_sha256"],
+            [
+                "evaluation_reference_revisions.id",
+                "evaluation_reference_revisions.project_id",
+                "evaluation_reference_revisions.content_sha256",
+            ],
             name="fk_eval_reference_decision_revision_hash",
         ),
         sa.UniqueConstraint("operation_id", name="uq_eval_reference_decision_operation"),
         sa.CheckConstraint("decision IN ('approved','rejected','revoked')", name="ck_eval_reference_decision_kind"),
-        sa.CheckConstraint("length(content_sha256) = 64 AND content_sha256 = lower(content_sha256)", name="ck_eval_reference_decision_content_hash"),
-        sa.CheckConstraint("length(receipt_sha256) = 64 AND receipt_sha256 = lower(receipt_sha256)", name="ck_eval_reference_decision_receipt_hash"),
+        sa.CheckConstraint(
+            "length(content_sha256) = 64 AND content_sha256 = lower(content_sha256)",
+            name="ck_eval_reference_decision_content_hash",
+        ),
+        sa.CheckConstraint(
+            "length(receipt_sha256) = 64 AND receipt_sha256 = lower(receipt_sha256)",
+            name="ck_eval_reference_decision_receipt_hash",
+        ),
     )
-    op.create_index("ix_eval_reference_decision_revision_time", "evaluation_reference_decisions", ["reference_revision_id", "created_at"])
+    op.create_index(
+        "ix_eval_reference_decision_revision_time",
+        "evaluation_reference_decisions",
+        ["reference_revision_id", "created_at"],
+    )
 
     op.create_table(
         "evaluation_reference_sets",
         sa.Column("id", sa.String(64), primary_key=True),
+        sa.Column("operation_id", sa.String(36), nullable=False),
         sa.Column("project_id", sa.String(64), nullable=False),
         sa.Column("input_revision_id", sa.String(64), nullable=False),
         sa.Column("revision", sa.Integer, nullable=False),
@@ -108,55 +190,110 @@ def upgrade():
         sa.Column("item_count", sa.Integer, nullable=False),
         sa.Column("created_by", sa.String(64), nullable=False),
         sa.Column("created_at", sa.String(40), nullable=False),
-        sa.ForeignKeyConstraint(["input_revision_id", "project_id"], ["evaluation_input_revisions.id", "evaluation_input_revisions.project_id"], name="fk_eval_reference_set_input"),
+        sa.ForeignKeyConstraint(
+            ["input_revision_id", "project_id"],
+            ["evaluation_input_revisions.id", "evaluation_input_revisions.project_id"],
+            name="fk_eval_reference_set_input",
+        ),
+        sa.UniqueConstraint("operation_id", name="uq_eval_reference_set_operation"),
         sa.UniqueConstraint("input_revision_id", "revision", name="uq_eval_reference_set_revision"),
-        sa.UniqueConstraint("id", "project_id", name="uq_eval_reference_set_project"),
+        sa.UniqueConstraint("id", "project_id", "input_revision_id", name="uq_eval_reference_set_exact_input"),
         sa.UniqueConstraint("id", "project_id", "reference_set_hash", name="uq_eval_reference_set_hash_binding"),
+        sa.CheckConstraint("length(operation_id) = 36", name="ck_eval_reference_set_operation"),
         sa.CheckConstraint("revision >= 1 AND item_count BETWEEN 1 AND 500", name="ck_eval_reference_set_counts"),
-        sa.CheckConstraint("length(reference_set_hash) = 64 AND reference_set_hash = lower(reference_set_hash)", name="ck_eval_reference_set_hash"),
+        sa.CheckConstraint(
+            "length(reference_set_hash) = 64 AND reference_set_hash = lower(reference_set_hash)",
+            name="ck_eval_reference_set_hash",
+        ),
     )
 
     op.create_table(
         "evaluation_reference_set_items",
         sa.Column("reference_set_id", sa.String(64), primary_key=True),
         sa.Column("project_id", sa.String(64), nullable=False),
+        sa.Column("input_revision_id", sa.String(64), nullable=False),
         sa.Column("sample_id", sa.String(80), primary_key=True),
         sa.Column("status", sa.String(16), nullable=False),
         sa.Column("reference_revision_id", sa.String(64), nullable=True),
         sa.Column("content_sha256", sa.String(64), nullable=True),
-        sa.ForeignKeyConstraint(["reference_set_id", "project_id"], ["evaluation_reference_sets.id", "evaluation_reference_sets.project_id"], name="fk_eval_reference_set_item_set"),
         sa.ForeignKeyConstraint(
-            ["reference_revision_id", "project_id", "content_sha256"],
-            ["evaluation_reference_revisions.id", "evaluation_reference_revisions.project_id", "evaluation_reference_revisions.content_sha256"],
-            name="fk_eval_reference_set_item_revision",
+            ["reference_set_id", "project_id", "input_revision_id"],
+            [
+                "evaluation_reference_sets.id",
+                "evaluation_reference_sets.project_id",
+                "evaluation_reference_sets.input_revision_id",
+            ],
+            name="fk_eval_reference_set_item_set_input",
         ),
-        sa.CheckConstraint("status IN ('not_provided','candidate','approved','rejected')", name="ck_eval_reference_set_item_status"),
+        sa.ForeignKeyConstraint(
+            ["input_revision_id", "project_id", "sample_id"],
+            [
+                "evaluation_input_revision_samples.input_revision_id",
+                "evaluation_input_revision_samples.project_id",
+                "evaluation_input_revision_samples.sample_id",
+            ],
+            name="fk_eval_reference_set_item_input_sample",
+        ),
+        sa.ForeignKeyConstraint(
+            ["reference_revision_id", "project_id", "input_revision_id", "sample_id", "content_sha256"],
+            [
+                "evaluation_reference_revisions.id",
+                "evaluation_reference_revisions.project_id",
+                "evaluation_reference_revisions.input_revision_id",
+                "evaluation_reference_revisions.sample_id",
+                "evaluation_reference_revisions.content_sha256",
+            ],
+            name="fk_eval_reference_set_item_exact_revision",
+        ),
+        sa.CheckConstraint(
+            "status IN ('not_provided','candidate','approved','rejected')",
+            name="ck_eval_reference_set_item_status",
+        ),
         sa.CheckConstraint(
             "(status = 'not_provided' AND reference_revision_id IS NULL AND content_sha256 IS NULL) OR (status <> 'not_provided' AND reference_revision_id IS NOT NULL AND content_sha256 IS NOT NULL)",
             name="ck_eval_reference_set_item_binding",
         ),
     )
 
-    immutable_tables = (
-        "evaluation_input_revisions",
-        "evaluation_reference_revisions",
-        "evaluation_reference_decisions",
-        "evaluation_reference_sets",
-        "evaluation_reference_set_items",
+    op.create_table(
+        "evaluation_reference_access_audit",
+        sa.Column("id", sa.String(64), primary_key=True),
+        sa.Column("project_id", sa.String(64), nullable=False),
+        sa.Column("reference_revision_id", sa.String(64), nullable=False),
+        sa.Column("content_sha256", sa.String(64), nullable=False),
+        sa.Column("actor_id", sa.String(64), nullable=False),
+        sa.Column("purpose", sa.String(32), nullable=False),
+        sa.Column("operation_id", sa.String(36), nullable=False),
+        sa.Column("outcome", sa.String(16), nullable=False),
+        sa.Column("created_at", sa.String(40), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["reference_revision_id", "project_id", "content_sha256"],
+            [
+                "evaluation_reference_revisions.id",
+                "evaluation_reference_revisions.project_id",
+                "evaluation_reference_revisions.content_sha256",
+            ],
+            name="fk_eval_reference_access_audit_revision",
+        ),
+        sa.UniqueConstraint("operation_id", name="uq_eval_reference_access_audit_operation"),
+        sa.CheckConstraint("outcome IN ('allowed','denied')", name="ck_eval_reference_access_audit_outcome"),
+        sa.CheckConstraint(
+            "length(content_sha256) = 64 AND content_sha256 = lower(content_sha256)",
+            name="ck_eval_reference_access_audit_hash",
+        ),
     )
-    _create_immutability_guards(immutable_tables)
+    op.create_index(
+        "ix_eval_reference_access_audit_revision_time",
+        "evaluation_reference_access_audit",
+        ["reference_revision_id", "created_at"],
+    )
+
+    _create_immutability_guards()
 
 
 def downgrade():
     bind = op.get_bind()
-    immutable_tables = (
-        "evaluation_input_revisions",
-        "evaluation_reference_revisions",
-        "evaluation_reference_decisions",
-        "evaluation_reference_sets",
-        "evaluation_reference_set_items",
-    )
-    for table_name in immutable_tables:
+    for table_name in IMMUTABLE_TABLES:
         for action in ("UPDATE", "DELETE"):
             suffix = action.lower()
             trigger = f"tr_{table_name}_immutable_{suffix}"
@@ -165,11 +302,15 @@ def downgrade():
             elif bind.dialect.name == "postgresql":
                 op.execute(f"DROP TRIGGER IF EXISTS {trigger} ON {table_name}")
                 op.execute(f"DROP FUNCTION IF EXISTS reject_{table_name}_{suffix}()")
+
+    op.drop_index("ix_eval_reference_access_audit_revision_time", table_name="evaluation_reference_access_audit")
+    op.drop_table("evaluation_reference_access_audit")
     op.drop_table("evaluation_reference_set_items")
     op.drop_table("evaluation_reference_sets")
     op.drop_index("ix_eval_reference_decision_revision_time", table_name="evaluation_reference_decisions")
     op.drop_table("evaluation_reference_decisions")
     op.drop_index("ix_eval_reference_revision_input_sample", table_name="evaluation_reference_revisions")
     op.drop_table("evaluation_reference_revisions")
+    op.drop_table("evaluation_input_revision_samples")
     op.drop_index("ix_eval_input_revision_dataset", table_name="evaluation_input_revisions")
     op.drop_table("evaluation_input_revisions")

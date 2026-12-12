@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 from sqlalchemy import delete, insert, select, update
+from sqlalchemy.exc import IntegrityError
 
 from app.evaluation import tables as t
 from app.evaluation.datasets import QASample, SourceDeclaration, dataset_hash
+from app.evaluation.references import input_snapshot_hash
 
 
 class NotFound(Exception):
@@ -127,6 +129,99 @@ class EvaluationRepository:
             dataset.update(revision=revision + 1, sample_count=len(samples), content_hash=digest)
             await self._audit(session, owner, dataset, "samples_replaced")
         return dataset
+
+    async def get_input_snapshot_by_operation_id(self, owner, project_id, operation_id: str):
+        """Read-only reconciliation for a previously submitted v2 snapshot freeze."""
+        try:
+            operation_id = str(UUID(operation_id))
+        except (ValueError, AttributeError, TypeError):
+            return None
+        async with self.sf() as session:
+            await self._project(session, owner, project_id)
+            row = (
+                (
+                    await session.execute(
+                        select(t.evaluation_input_revisions).where(
+                            t.evaluation_input_revisions.c.project_id == project_id,
+                            t.evaluation_input_revisions.c.operation_id == operation_id,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            return dict(row) if row is not None else None
+
+    async def freeze_input_snapshot(self, owner, project_id, dataset_id, revision: int, input_hash: str, operation_id: str):
+        """Persist an immutable v2 input snapshot without changing the v1 dataset freeze state."""
+        try:
+            operation_id = str(UUID(operation_id))
+        except (ValueError, AttributeError, TypeError) as exc:
+            raise Conflict from exc
+        try:
+            async with self.sf.begin() as session:
+                await self._project(session, owner, project_id)
+                dataset = (await session.execute(select(t.datasets).where(t.datasets.c.id == dataset_id, t.datasets.c.project_id == project_id).with_for_update())).mappings().first()
+                if dataset is None:
+                    raise NotFound
+                dataset = dict(dataset)
+                if dataset["status"] != "draft" or dataset["revision"] != revision or dataset["sample_count"] <= 0 or dataset["content_hash"] is None:
+                    raise Conflict
+
+                rows = (
+                    (
+                        await session.execute(
+                            select(t.samples, t.references.c.expected)
+                            .outerjoin(
+                                t.references,
+                                (t.samples.c.dataset_id == t.references.c.dataset_id) & (t.samples.c.sample_id == t.references.c.sample_id),
+                            )
+                            .where(t.samples.c.dataset_id == dataset_id)
+                            .order_by(t.samples.c.sample_id)
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+                try:
+                    persisted = [QASample.model_validate({key: value for key, value in row.items() if key != "dataset_id"}) for row in rows]
+                except ValidationError:
+                    raise Conflict from None
+
+                if len(persisted) != dataset["sample_count"]:
+                    raise Conflict
+                if dataset_hash(dataset["source"], dataset["purpose"], persisted) != dataset["content_hash"]:
+                    raise Conflict
+                if input_snapshot_hash(persisted) != input_hash:
+                    raise Conflict
+
+                snapshot_id = uuid4().hex
+                snapshot = {
+                    "id": snapshot_id,
+                    "operation_id": operation_id,
+                    "project_id": project_id,
+                    "dataset_id": dataset_id,
+                    "revision": revision,
+                    "input_hash": input_hash,
+                    "sample_count": len(persisted),
+                    "schema_version": "qa-input-snapshot.v2",
+                    "created_by": owner,
+                    "created_at": now(),
+                }
+                await session.execute(insert(t.evaluation_input_revisions).values(**snapshot))
+                sample_rows = [
+                    {
+                        "input_revision_id": snapshot_id,
+                        "project_id": project_id,
+                        **sample.model_dump(exclude={"expected"}),
+                    }
+                    for sample in persisted
+                ]
+                await session.execute(insert(t.evaluation_input_revision_samples), sample_rows)
+                return snapshot
+        except IntegrityError as exc:
+            # The (dataset_id, source revision) unique constraint fences concurrent/duplicate freezes.
+            raise Conflict from exc
 
     async def freeze(self, owner, project_id, dataset_id, revision, content_hash):
         async with self.sf.begin() as session:

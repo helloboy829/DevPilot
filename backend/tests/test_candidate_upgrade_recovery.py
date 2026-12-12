@@ -86,7 +86,15 @@ ADDITIONS = (
     set(),
     {"material_candidate_revisions", "material_quality_reports", "material_candidate_content_receipts"},
     {"material_candidate_operations"},
-    {"evaluation_input_revisions", "evaluation_reference_revisions", "evaluation_reference_decisions", "evaluation_reference_sets", "evaluation_reference_set_items"},
+    {
+        "evaluation_input_revisions",
+        "evaluation_input_revision_samples",
+        "evaluation_reference_revisions",
+        "evaluation_reference_decisions",
+        "evaluation_reference_sets",
+        "evaluation_reference_set_items",
+        "evaluation_reference_access_audit",
+    },
 )
 PASSWORD = "SYNTHETIC_RECOVERY_PASSWORD_ONLY"
 

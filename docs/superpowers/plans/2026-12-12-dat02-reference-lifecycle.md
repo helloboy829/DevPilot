@@ -106,26 +106,30 @@
 
 **Files:**
 - Modify: `backend/app/evaluation/tables.py`
-- Create: `backend/app/evaluation/migrations/versions/eval_0034_dat02_reference_lifecycle.py`
-- Create: `backend/tests/test_dat02_reference_migrations.py`
+- Modify: `backend/app/evaluation/repository.py` for transactional v2 input snapshot creation while preserving the existing v1 freeze path.
+- Modify: `backend/app/evaluation/migrations/versions/eval_0034_dat02_reference_lifecycle.py`
+- Modify: `backend/tests/test_dat02_reference_migrations.py`
+- Modify: `backend/tests/test_evaluation_datasets.py` for the v2 snapshot repository contract.
 - Modify: `backend/tests/test_candidate_upgrade_recovery.py`
 
 **Interfaces:**
+- `freeze_input_snapshot(owner, project_id, dataset_id, revision, input_hash, operation_id: UUID) -> InputRevisionDTO` creates one immutable snapshot in a single transaction without mutating the legacy dataset state.
+- `get_input_snapshot_by_operation_id(owner, project_id, operation_id: UUID) -> InputRevisionDTO | None` is read-only reconciliation; it never retries or creates a missing operation.
 - Create additive tables with composite owner/project foreign keys:
-  - `evaluation_input_revisions`: immutable input snapshot identity, source dataset/revision, `input_hash`, sample count, creation actor/time, and schema version.
+  - `evaluation_input_revisions`: immutable input snapshot identity, source dataset/revision, `input_hash`, sample count, creation actor/time, schema version, and unique `operation_id` for exact-ID reconciliation.
   - `evaluation_input_revision_samples`: immutable rows containing exactly `input_revision_id`, `project_id`, `sample_id`, `input`, `source_ref`, and `slice_tag`; PK `(input_revision_id, sample_id)`, unique `(input_revision_id, project_id, sample_id)`, and composite FK to the revision. Canonical hash JSON is exactly specified in the design doc; v2 consumers read these rows only.
-  - `evaluation_reference_revisions`: immutable content revision bound by composite FK to `(input_revision_id, sample_id)` in the immutable input sample table; content hash/size, protected artifact binding, and creation metadata only. Current approval/rejection/revocation is derived from decisions, never updated on the revision row.
+  - `evaluation_reference_revisions`: immutable content revision bound by composite FK to `(input_revision_id, sample_id)` in the immutable input sample table; content hash/size, protected artifact binding, creation metadata, and unique `operation_id` for exact-ID reconciliation only. Current approval/rejection/revocation is derived from decisions, never updated on the revision row.
   - `evaluation_reference_decisions`: append-only approval/rejection/revocation decisions bound to exact revision/hash, actor/time, reason, operation UUID, and integrity receipt. Effective status is projected from the decision history.
-  - `evaluation_reference_sets`: immutable plan-bindable set revision and `reference_set_hash`.
+  - `evaluation_reference_sets`: immutable plan-bindable set revision, unique `operation_id`, and `reference_set_hash`.
   - `evaluation_reference_access_audit`: append-only actor/purpose/operation/revision/hash/time/outcome record for each authorized body reveal; never stores body text.
   - `evaluation_reference_set_items`: set-to-case-to-reference revision bindings with the status/hash captured at set creation; `not_provided` carries no revision/hash. `revoked` is a current status overlay from the decisions ledger and is never written into the immutable set item/hash.
 - Keep `evaluation_references` and all v1 columns/constraints untouched for legacy reads.
 
-- [ ] **Step 1: Write migration invariant tests first.**
+- [x] **Step 1: Write migration invariant tests first.**
 
   Cover additive table names, lowercase hash checks, allowed status projections, revision constraints, owner/project/sample isolation, immutable input sample membership, content-revision/decision/set/access audit append-only triggers, access audit without body columns, set item foreign keys, and downgrade removal without deleting v1 tables/rows.
 
-- [ ] **Step 2: Run migration tests to verify the new schema is absent.**
+- [x] **Step 2: Run migration tests to verify the new schema is absent.**
 
   Run:
   ```powershell
@@ -133,21 +137,21 @@
   $env:PYTHONPATH='.'
   uv run pytest tests/test_dat02_reference_migrations.py -q --tb=short
   ```
-  Expected: collection succeeds but the schema assertions fail because `eval_0034` and the new tables do not exist.
+  Initial TDD red observed: the existing `eval_0034` upgraded, but the regression failed because immutable input-sample and reference-access-audit tables/constraints were missing. Do not expect the migration revision itself to be absent.
 
-- [ ] **Step 3: Implement table definitions and Alembic upgrade/downgrade.**
+- [x] **Step 3: Implement table definitions and Alembic upgrade/downgrade.**
 
   Use the repository’s existing migration helpers and naming conventions. The upgrade must create only additive objects and indexes; the downgrade must drop only DAT-02 objects in reverse dependency order. Add database-level UPDATE/DELETE guards to every immutable snapshot/decision/set/access table using the repository-supported SQLite and PostgreSQL patterns. Do not backfill historical `expected` to `approved`.
 
-- [ ] **Step 4: Implement the transactional input-snapshot freeze.**
+- [x] **Step 4: Implement the transactional input-snapshot freeze.**
 
   In the same transaction, validate the exact owner-scoped draft revision/hash, insert the revision and all sample rows, recompute the canonical hash from those rows, and commit only on exact match. Add failure-injection coverage proving rollback leaves no partial revision/sample rows.
 
-- [ ] **Step 5: Run migration/recovery tests and inspect the migration chain.**
+- [x] **Step 5: Run migration/recovery tests and inspect the migration chain.**
 
-  Run the focused migration suite plus candidate upgrade/recovery tests. Assert old v1 rows survive head upgrade/downgrade/re-upgrade; v2 input revisions retain exact sample rows after source draft changes; and a mid-chain failure restores a verified backup without losing old tables.
+  Run the focused migration suite plus candidate upgrade/recovery tests. Assert old v1 rows survive head upgrade/downgrade/re-upgrade; v2 input revisions retain exact sample rows after source draft changes; a repeated create operation ID never creates another revision; a read-only lookup reconciles only the original operation ID; and a mid-chain failure restores a verified backup without losing old tables. PostgreSQL parity is explicitly skipped if no isolated `TEST_POSTGRES_URI` is configured.
 
-- [ ] **Step 6: Commit.**
+- [x] **Step 6: Commit.**
 
   ```powershell
   git add backend/app/evaluation/tables.py backend/app/evaluation/migrations/versions/eval_0034_dat02_reference_lifecycle.py backend/tests/test_dat02_reference_migrations.py backend/tests/test_candidate_upgrade_recovery.py
@@ -162,12 +166,12 @@
 - Test: `backend/tests/test_dat02_reference_repository.py`
 
 **Interfaces:**
-- `create_reference_candidate(owner, project_id, input_revision_id, sample_id, content: ReferenceContentInput, source: ReferenceSourceDTO) -> ReferenceRevisionDTO`
-- `replace_reference_candidate(owner, project_id, reference_revision_id, expected_previous_revision: int, content: ReferenceContentInput, source: ReferenceSourceDTO) -> ReferenceRevisionDTO`
+- `create_reference_candidate(owner, project_id, input_revision_id, sample_id, operation_id, content: ReferenceContentInput, source: ReferenceSourceDTO) -> ReferenceRevisionDTO`
+- `replace_reference_candidate(owner, project_id, reference_revision_id, expected_previous_revision: int, operation_id, content: ReferenceContentInput, source: ReferenceSourceDTO) -> ReferenceRevisionDTO`
 - `record_reference_decision(owner, project_id, reference_revision_id, expected_revision, decision: Literal["approved", "rejected", "revoked"], reason, operation_id) -> ReferenceDecisionDTO`
 - `get_reference_metadata(owner, project_id, reference_revision_id) -> ReferenceMetadataDTO`
 - `read_reference_body(owner, project_id, reference_revision_id, purpose, operation_id) -> no-store body projection`
-- `build_reference_set(owner, project_id, input_revision_id, required_sample_ids: tuple[str, ...]) -> ReferenceSetDTO`
+- `build_reference_set(owner, project_id, input_revision_id, required_sample_ids: tuple[str, ...], operation_id) -> ReferenceSetDTO`
 - All writes use owner/project checks, optimistic revision checks, operation UUID uniqueness, canonical receipt verification, and no replay after uncertain outcomes.
 
 - [ ] **Step 1: Write failing repository tests.**
