@@ -27,7 +27,7 @@ from app.evaluation import tables as t
 from app.evaluation.datasets import StrictDTO
 from app.evaluation.dispatch_journal import JournalLimits, _positive_int
 from app.evaluation.execution_safety import classify_held_reservation
-from app.evaluation.plan_repository import _preflight, _verified_inputs
+from app.evaluation.plan_repository import _preflight, _verified_inputs, resolve_plan_snapshots
 from app.evaluation.plans import PlanCreate
 from app.evaluation.qa_attempts import AttemptCaptureState, AttemptObservation, collect_json_attempt
 from app.evaluation.qa_evidence import EvidenceRepository
@@ -131,30 +131,41 @@ class ExecutionRepository(EvidenceRepository):
         plan = await self._plan(session, owner, project, plan_id)
         dataset = await self._dataset(session, owner, project, plan["dataset_id"])
         version = await self._request_version(session, owner, project, plan["request_version_id"], protected=True)
-        rows = (
-            (
-                await session.execute(
-                    select(t.samples.c.sample_id, t.samples.c.input, t.samples.c.source_ref, t.samples.c.slice_tag, t.references.c.expected)
-                    .outerjoin(t.references, (t.samples.c.dataset_id == t.references.c.dataset_id) & (t.samples.c.sample_id == t.references.c.sample_id))
-                    .where(t.samples.c.dataset_id == dataset["id"])
-                    .order_by(t.samples.c.sample_id)
-                    .limit(501)
+        resolved = await resolve_plan_snapshots(session, project, plan["definition"])
+        if resolved is not None:
+            rows = list(resolved["input_samples"])
+        else:
+            rows = (
+                (
+                    await session.execute(
+                        select(t.samples.c.sample_id, t.samples.c.input, t.samples.c.source_ref, t.samples.c.slice_tag, t.references.c.expected)
+                        .outerjoin(t.references, (t.samples.c.dataset_id == t.references.c.dataset_id) & (t.samples.c.sample_id == t.references.c.sample_id))
+                        .where(t.samples.c.dataset_id == dataset["id"])
+                        .order_by(t.samples.c.sample_id)
+                        .limit(501)
+                    )
                 )
+                .mappings()
+                .all()
             )
-            .mappings()
-            .all()
-        )
-        return plan, dataset, version, [dict(row) for row in rows]
+        return plan, dataset, version, [dict(row) for row in rows], resolved
 
     async def _prepare(self, owner, project, plan_id):
         # Reads end BEFORE crypto/preflight. No global/run lock held over I/O or crypto.
         async with self.sf() as session:
             snapshot = await self._execution_snapshot(session, owner, project, plan_id)
-        plan, dataset, version, rows = snapshot
+        plan, dataset, version, rows, resolved = snapshot
         definition = plan["definition"]
-        if dataset["status"] != "frozen" or dataset["revision"] != definition["dataset_revision"] or dataset["content_hash"] != definition["dataset_hash"] or version["protected_hash"] != definition["request_protected_hash"]:
+        if version["protected_hash"] != definition["request_protected_hash"]:
             raise Conflict
-        inputs = await asyncio.to_thread(_verified_inputs, dataset, rows)
+        if resolved is None:
+            if dataset["status"] != "frozen" or dataset["revision"] != definition["dataset_revision"] or dataset["content_hash"] != definition["dataset_hash"]:
+                raise Conflict
+            inputs = await asyncio.to_thread(_verified_inputs, dataset, rows)
+        else:
+            if definition["dataset_revision"] != resolved["input_revision"]["revision"] or definition["dataset_hash"] != resolved["input_revision"]["source_dataset_hash"]:
+                raise Conflict
+            inputs = tuple(row["input"] for row in resolved["input_samples"])
 
         def open_request():
             if hashlib.sha256(version["encrypted_payload"].encode()).hexdigest() != version["protected_hash"]:

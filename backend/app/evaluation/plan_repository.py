@@ -76,10 +76,10 @@ async def resolve_input_snapshot(session, project_id: str, input_revision_id: st
         raise Conflict from None
     if len(samples) != revision["sample_count"] or not samples or len({sample.sample_id for sample in samples}) != len(samples) or input_snapshot_hash(samples) != expected_hash:
         raise Conflict
-    return revision, tuple(sample.input for sample in samples), tuple(sample.sample_id for sample in samples)
+    return revision, tuple(sample.input for sample in samples), tuple(sample.sample_id for sample in samples), tuple(sample.model_dump(exclude={"expected"}) for sample in samples)
 
 
-async def validate_reference_binding(session, project_id: str, input_revision_id: str, expected_set_id: str, expected_revision: int, expected_hash: str, required: bool):
+async def validate_reference_binding(session, project_id: str, input_revision_id: str, expected_set_id: str, expected_revision: int, expected_hash: str, required: bool, *, historical: bool = False):
     reference_set = (
         (
             await session.execute(
@@ -163,9 +163,86 @@ async def validate_reference_binding(session, project_id: str, input_revision_id
         if revision is None:
             raise Conflict
         status, _decision_revision = await ReferenceRepository._decision_state(session, dict(revision))
-        if status == "revoked" or (required and (item.status != "approved" or status != "approved")):
+        if required and item.status != "approved":
+            raise Conflict
+        if not historical and (status == "revoked" or (required and status != "approved")):
             raise Conflict
     return reference_set
+
+
+async def resolve_plan_snapshots(session, project_id: str, definition: dict, *, historical: bool = False):
+    """Resolve and re-verify v2 snapshots; legacy definitions keep their v1 path."""
+    input_revision_id = definition.get("input_revision_id")
+    if input_revision_id is None:
+        if definition.get("schema") in {"qa-json-plan.v3", "qa-json-plan.v4"}:
+            raise Conflict
+        return None
+    revision, inputs, sample_ids, input_rows = await resolve_input_snapshot(
+        session,
+        project_id,
+        input_revision_id,
+        definition.get("input_hash"),
+        definition.get("dataset_id"),
+        definition.get("dataset_revision"),
+        definition.get("dataset_hash"),
+    )
+    reference_set = None
+    reference_status_by_sample: dict[str, str] = {}
+    reference_set_id = definition.get("reference_set_id")
+    if reference_set_id is not None:
+        reference_set = await validate_reference_binding(
+            session,
+            project_id,
+            input_revision_id,
+            reference_set_id,
+            definition.get("reference_set_revision"),
+            definition.get("reference_set_hash"),
+            definition.get("reference_required") is True,
+            historical=historical,
+        )
+        rows = (
+            (
+                await session.execute(
+                    select(t.evaluation_reference_set_items).where(
+                        t.evaluation_reference_set_items.c.reference_set_id == reference_set_id,
+                        t.evaluation_reference_set_items.c.project_id == project_id,
+                        t.evaluation_reference_set_items.c.input_revision_id == input_revision_id,
+                    )
+                )
+            )
+            .mappings()
+            .all()
+        )
+        for row in rows:
+            status = row["status"]
+            if row["reference_revision_id"] is not None:
+                revision_row = (
+                    (
+                        await session.execute(
+                            select(t.evaluation_reference_revisions).where(
+                                t.evaluation_reference_revisions.c.id == row["reference_revision_id"],
+                                t.evaluation_reference_revisions.c.project_id == project_id,
+                            )
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+                if revision_row is None:
+                    raise Conflict
+                current_status, _ = await ReferenceRepository._decision_state(session, dict(revision_row))
+                if current_status == "revoked":
+                    status = "revoked"
+            reference_status_by_sample[row["sample_id"]] = status
+    return {
+        "input_revision": dict(revision),
+        "input_samples": input_rows,
+        "input_sample_ids": sample_ids,
+        "input_hash": definition["input_hash"],
+        "reference_set": dict(reference_set) if reference_set is not None else None,
+        "reference_set_hash": definition.get("reference_set_hash"),
+        "reference_status_by_sample": reference_status_by_sample,
+    }
 
 
 def _preflight(frozen, inputs, payload):
@@ -227,7 +304,7 @@ class PlanRepository(RequestVersionRepository):
                     inputs = await asyncio.to_thread(_verified_inputs, dataset, rows)
                     sample_ids = ()
                 else:
-                    _input_revision, inputs, sample_ids = await resolve_input_snapshot(
+                    _input_revision, inputs, sample_ids, _input_rows = await resolve_input_snapshot(
                         session,
                         project_id,
                         payload.input_revision_id,

@@ -1,4 +1,6 @@
+import base64
 import json
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
@@ -6,9 +8,14 @@ from test_dispatch_journal import prepared as prepared
 from test_evaluation_plans import draft, limits
 
 from app.evaluation import tables as t
+from app.evaluation.datasets import QASample, SourceDeclaration
+from app.evaluation.material_candidate_store import MaterialCandidateArtifactStore
+from app.evaluation.performance_run_repository import PerformanceRunRepository
 from app.evaluation.performance_scenario_repository import PerformanceScenarioRepository
 from app.evaluation.performance_scenarios import PerformanceProfile
 from app.evaluation.plans import PlanCreate
+from app.evaluation.reference_repository import ReferenceRepository
+from app.evaluation.references import ReferenceContentInput, ReferenceSourceDTO, input_snapshot_hash
 from app.evaluation.repository import Conflict, NotFound
 
 
@@ -59,6 +66,51 @@ async def test_scenario_freezes_sorted_manifest_owner_scope_and_audit(prepared):
     assert events == ["scenario_frozen"]
     with pytest.raises(NotFound):
         await scenarios.get("another-owner", project_id, result["id"])
+
+
+@pytest.mark.asyncio
+async def test_v2_scenario_uses_pinned_cases_and_blocks_new_scenario_after_reference_revocation(prepared):
+    repo, _, project_id, old_plan, _ = prepared
+    source = old_plan["definition"]
+    component_id = old_plan["component_id"]
+    version = {"id": source["request_version_id"], "protected_hash": source["request_protected_hash"]}
+    dataset = await repo.create_dataset("owner", project_id, "v2 performance", "baseline", SourceDeclaration(label="Synthetic", reference="fixture:perf", authorization_basis="Synthetic", attested=True))
+    frozen_samples = [QASample(sample_id="q1", input="Pinned first", source_ref="record:1"), QASample(sample_id="q2", input="Pinned second", source_ref="record:2")]
+    imported = await repo.replace_samples("owner", project_id, dataset["id"], dataset["revision"], frozen_samples)
+    input_revision = await repo.freeze_input_snapshot("owner", project_id, dataset["id"], imported["revision"], input_snapshot_hash(frozen_samples), str(uuid4()))
+    artifact_store = MaterialCandidateArtifactStore(__import__("pathlib").Path(repo.sf.kw["bind"].url.database).parent / "performance-reference-artifacts", base64.b64encode(b"w" * 32))
+    references = ReferenceRepository(repo.sf, artifact_store)
+    source_declaration = ReferenceSourceDTO(label="Synthetic review", reference="fixture:perf-gold", authorization_basis="Synthetic", attested=True)
+    ref_ids = []
+    for sample_id in ("q1", "q2"):
+        candidate = await references.create_reference_candidate("owner", project_id, input_revision["id"], sample_id, str(uuid4()), ReferenceContentInput(plain_text=f"answer-{sample_id}"), source_declaration)
+        await references.record_reference_decision("owner", project_id, candidate.id, 0, "approved", "Synthetic approval", str(uuid4()))
+        ref_ids.append(candidate.id)
+    reference_set = await references.build_reference_set("owner", project_id, input_revision["id"], ("q1", "q2"), str(uuid4()))
+    plan_payload = draft(
+        version,
+        {"id": dataset["id"], "revision": imported["revision"], "content_hash": imported["content_hash"]},
+        limits=limits(mode="performance", request_count=5),
+        input_revision_id=input_revision["id"],
+        input_hash=input_revision["input_hash"],
+        reference_set_id=reference_set.id,
+        reference_set_revision=reference_set.revision,
+        reference_set_hash=reference_set.reference_set_hash,
+        reference_required=True,
+    )
+    plan = await repo.create_plan("owner", project_id, component_id, PlanCreate.model_validate(plan_payload))
+    scenarios = PerformanceScenarioRepository(repo.sf)
+    scenario = await scenarios.create("owner", project_id, component_id, plan["id"], profile())
+    assert scenario["definition"]["case_order"] == ["q1", "q2"]
+    assert scenario["definition"]["input_revision_id"] == input_revision["id"]
+    assert "answer-q1" not in json.dumps(scenario)
+
+    await references.record_reference_decision("owner", project_id, ref_ids[0], 1, "revoked", "Synthetic source withdrawn", str(uuid4()))
+    with pytest.raises(Conflict):
+        await scenarios.create("owner", project_id, component_id, plan["id"], profile())
+    with pytest.raises(Conflict):
+        await PerformanceRunRepository(repo.sf).create_run("owner", project_id, scenario["id"], scenario["definition_hash"], confirmed=True)
+    assert await scenarios.get("owner", project_id, scenario["id"]) == scenario
 
 
 @pytest.mark.asyncio

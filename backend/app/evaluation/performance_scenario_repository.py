@@ -8,7 +8,7 @@ from sqlalchemy import insert, select
 from app.evaluation import tables as t
 from app.evaluation.datasets import QASample, dataset_hash
 from app.evaluation.performance_scenarios import PerformanceProfile, build_case_manifest
-from app.evaluation.plan_repository import PlanRepository
+from app.evaluation.plan_repository import PlanRepository, resolve_plan_snapshots
 from app.evaluation.registry import fingerprint
 from app.evaluation.repository import Conflict, EvaluationRepository, NotFound, now
 
@@ -28,40 +28,63 @@ class PerformanceScenarioRepository(EvaluationRepository):
             if definition.get("limits", {}).get("mode") != "performance" or profile.measured_request_count != definition.get("limits", {}).get("request_count"):
                 raise Conflict
             dataset = await self._dataset(session, owner, project_id, plan["dataset_id"])
-            if dataset["status"] != "frozen":
-                raise Conflict
-            rows = (
-                (
-                    await session.execute(
-                        select(t.samples, t.references.c.expected)
-                        .outerjoin(t.references, (t.samples.c.dataset_id == t.references.c.dataset_id) & (t.samples.c.sample_id == t.references.c.sample_id))
-                        .where(t.samples.c.dataset_id == dataset["id"])
-                        .order_by(t.samples.c.sample_id)
+            resolved_snapshots = await resolve_plan_snapshots(session, project_id, definition)
+            if resolved_snapshots is None:
+                if dataset["status"] != "frozen":
+                    raise Conflict
+                rows = (
+                    (
+                        await session.execute(
+                            select(t.samples, t.references.c.expected)
+                            .outerjoin(t.references, (t.samples.c.dataset_id == t.references.c.dataset_id) & (t.samples.c.sample_id == t.references.c.sample_id))
+                            .where(t.samples.c.dataset_id == dataset["id"])
+                            .order_by(t.samples.c.sample_id)
+                        )
                     )
+                    .mappings()
+                    .all()
                 )
-                .mappings()
-                .all()
-            )
+                try:
+                    samples = [QASample.model_validate({key: value for key, value in row.items() if key != "dataset_id"}) for row in rows]
+                    if len(samples) != dataset["sample_count"] or dataset_hash(dataset["source"], dataset["purpose"], samples) != dataset["content_hash"]:
+                        raise ValueError
+                    case_ids = [sample.sample_id for sample in samples]
+                except (ValueError, TypeError, KeyError):
+                    raise Conflict from None
+                dataset_revision = dataset["revision"]
+                dataset_hash_value = dataset["content_hash"]
+                snapshot_bindings = {}
+                scenario_schema = "devpilot-performance-scenario.v1"
+            else:
+                case_ids = list(resolved_snapshots["input_sample_ids"])
+                dataset_revision = definition["dataset_revision"]
+                dataset_hash_value = definition["dataset_hash"]
+                snapshot_bindings = {
+                    "input_revision_id": definition["input_revision_id"],
+                    "input_hash": definition["input_hash"],
+                    "reference_set_id": definition.get("reference_set_id"),
+                    "reference_set_revision": definition.get("reference_set_revision"),
+                    "reference_set_hash": definition.get("reference_set_hash"),
+                }
+                snapshot_bindings = {key: value for key, value in snapshot_bindings.items() if value is not None}
+                scenario_schema = "devpilot-performance-scenario.v2"
             try:
-                samples = [QASample.model_validate({key: value for key, value in row.items() if key != "dataset_id"}) for row in rows]
-                if len(samples) != dataset["sample_count"] or dataset_hash(dataset["source"], dataset["purpose"], samples) != dataset["content_hash"]:
-                    raise ValueError
-                case_ids = [sample.sample_id for sample in samples]
                 if profile.measured_request_count > 10_000 or profile.warmup_request_count > 1_000:
                     raise ValueError
                 manifest = build_case_manifest(case_ids, warmup_count=profile.warmup_request_count, measured_count=profile.measured_request_count)
             except (ValueError, TypeError, KeyError):
                 raise Conflict from None
             scenario = {
-                "schema": "devpilot-performance-scenario.v1",
+                "schema": scenario_schema,
                 "scope": "frozen_definition_only",
                 "project_id": project_id,
                 "component_id": component_id,
                 "plan_id": plan_id,
                 "plan_hash": plan["definition_hash"],
                 "dataset_id": dataset["id"],
-                "dataset_revision": dataset["revision"],
-                "dataset_hash": dataset["content_hash"],
+                "dataset_revision": dataset_revision,
+                "dataset_hash": dataset_hash_value,
+                **snapshot_bindings,
                 "case_order": sorted(case_ids),
                 "profile": profile.model_dump(mode="json"),
                 "manifest": manifest,

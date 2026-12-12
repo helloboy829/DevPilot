@@ -12,7 +12,7 @@ from sqlalchemy import event, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.evaluation import tables as t
-from app.evaluation.datasets import QASample, SourceDeclaration
+from app.evaluation.datasets import DatasetImport, QASample, SourceDeclaration, parse_samples
 from app.evaluation.dispatch_journal import DispatchJournalRepository, JournalLimits, TechnicalObservation
 from app.evaluation.plans import PlanCreate
 from app.evaluation.registry import ComponentLinkCreate
@@ -87,6 +87,54 @@ async def record(prepared, **limits):
 
 def observed(**changes):
     return TechnicalObservation(kind="output_collected", http_status=200, body_bytes=12, elapsed_ms=10.0, **changes)
+
+
+@pytest.mark.asyncio
+async def test_v2_journal_run_uses_pinned_denominator_and_refuses_revoked_binding(prepared, tmp_path):
+    from uuid import uuid4
+
+    from test_evaluation_plans import draft, limits
+
+    from app.evaluation.material_candidate_store import MaterialCandidateArtifactStore
+    from app.evaluation.reference_repository import ReferenceRepository
+    from app.evaluation.references import ReferenceContentInput, ReferenceSourceDTO, input_snapshot_hash
+
+    repo, engine, project, legacy_plan, clock = prepared
+    source = legacy_plan["definition"]
+    component_id = legacy_plan["component_id"]
+    version = {"id": source["request_version_id"], "protected_hash": source["request_protected_hash"]}
+    dataset = await repo.create_dataset("owner", project, "Pinned journal", "acceptance", SourceDeclaration(label="Synthetic", reference="fixture:journal", authorization_basis="Synthetic", attested=True))
+    samples = parse_samples(DatasetImport(revision=1, format="json", content=json.dumps([{"sample_id": "q1", "input": "Pinned one", "source_ref": "record:1"}, {"sample_id": "q2", "input": "Pinned two", "source_ref": "record:2"}])))
+    imported = await repo.replace_samples("owner", project, dataset["id"], dataset["revision"], samples)
+    input_revision = await repo.freeze_input_snapshot("owner", project, dataset["id"], imported["revision"], input_snapshot_hash(samples), str(uuid4()))
+    store = MaterialCandidateArtifactStore(tmp_path / "journal-reference-artifacts", __import__("base64").b64encode(b"j" * 32))
+    references = ReferenceRepository(repo.sf, store)
+    source_contract = ReferenceSourceDTO(label="Synthetic", reference="fixture:gold", authorization_basis="Synthetic", attested=True)
+    reference_ids = []
+    for sample_id in ("q1", "q2"):
+        reference = await references.create_reference_candidate("owner", project, input_revision["id"], sample_id, str(uuid4()), ReferenceContentInput(plain_text="Synthetic answer"), source_contract)
+        await references.record_reference_decision("owner", project, reference.id, 0, "approved", "Synthetic review", str(uuid4()))
+        reference_ids.append(reference.id)
+    reference_set = await references.build_reference_set("owner", project, input_revision["id"], ("q1", "q2"), str(uuid4()))
+    payload = draft(
+        version,
+        {"id": dataset["id"], "revision": imported["revision"], "content_hash": imported["content_hash"]},
+        limits=limits(request_count=2),
+        input_revision_id=input_revision["id"],
+        input_hash=input_revision["input_hash"],
+        reference_set_id=reference_set.id,
+        reference_set_revision=reference_set.revision,
+        reference_set_hash=reference_set.reference_set_hash,
+        reference_required=True,
+    )
+    plan = await repo.create_plan("owner", project, component_id, PlanCreate.model_validate(payload))
+    run = await repo.record_run("owner", project, plan["id"], plan["definition_hash"], JournalLimits())
+    assert run["request_count"] == 2
+    assert run["status"] == "recording"
+
+    await references.record_reference_decision("owner", project, reference_ids[0], 1, "revoked", "Synthetic source withdrawal", str(uuid4()))
+    with pytest.raises(Conflict):
+        await repo.record_run("owner", project, plan["id"], plan["definition_hash"], JournalLimits())
 
 
 @pytest.mark.parametrize(

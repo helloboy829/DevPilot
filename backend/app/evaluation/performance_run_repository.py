@@ -23,7 +23,7 @@ from app.evaluation.datasets import QASample, dataset_hash
 from app.evaluation.performance_metrics import summarize_performance_dispatches
 from app.evaluation.performance_scenario_repository import PerformanceScenarioRepository
 from app.evaluation.performance_scenarios import PerformanceProfile, build_case_manifest
-from app.evaluation.plan_repository import PlanRepository
+from app.evaluation.plan_repository import PlanRepository, resolve_plan_snapshots
 from app.evaluation.qa_artifact_store import ResponseArtifactStore
 from app.evaluation.qa_evidence import EvidenceAccessCreate
 from app.evaluation.registry import fingerprint
@@ -158,6 +158,35 @@ class PerformanceRunRepository(EvaluationRepository):
             if not hmac.compare_digest(scenario["definition_hash"], expected_scenario_hash):
                 raise Conflict
             definition = scenario["definition"]
+            if definition.get("schema") == "devpilot-performance-scenario.v2":
+                plan_row = (
+                    (
+                        await session.execute(
+                            select(t.plans).where(
+                                t.plans.c.project_id == project_id,
+                                t.plans.c.id == definition.get("plan_id"),
+                            )
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+                if plan_row is None:
+                    raise Conflict
+                plan = PlanRepository._public_plan(dict(plan_row))
+                plan_definition = plan["definition"]
+                if (
+                    plan["definition_hash"] != definition.get("plan_hash")
+                    or plan_definition.get("input_revision_id") != definition.get("input_revision_id")
+                    or plan_definition.get("input_hash") != definition.get("input_hash")
+                    or plan_definition.get("reference_set_id") != definition.get("reference_set_id")
+                    or plan_definition.get("reference_set_revision") != definition.get("reference_set_revision")
+                    or plan_definition.get("reference_set_hash") != definition.get("reference_set_hash")
+                ):
+                    raise Conflict
+                resolved = await resolve_plan_snapshots(session, project_id, plan_definition)
+                if resolved is None or list(resolved["input_sample_ids"]) != definition.get("case_order"):
+                    raise Conflict
             try:
                 profile = PerformanceProfile.model_validate(definition["profile"])
                 manifest = definition["manifest"]
