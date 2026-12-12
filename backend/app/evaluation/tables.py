@@ -1564,3 +1564,30 @@ evaluation_reference_access_audit = Table(
     CheckConstraint("length(content_sha256) = 64 AND content_sha256 = lower(content_sha256)", name="ck_eval_reference_access_audit_hash"),
 )
 Index("ix_eval_reference_access_audit_revision_time", evaluation_reference_access_audit.c.reference_revision_id, evaluation_reference_access_audit.c.created_at)
+
+evaluation_dat02_operations = Table(
+    "evaluation_dat02_operations",
+    metadata,
+    Column("operation_id", String(36), primary_key=True),
+    Column("project_id", String(64), nullable=False),
+    Column("operation_kind", String(32), nullable=False),
+    Column("resource_id", String(64), nullable=False),
+    Column("resource_sha256", String(64), nullable=True),
+    Column("actor_id", String(64), nullable=False),
+    Column("outcome", String(16), nullable=False),
+    Column("receipt_sha256", String(64), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    ForeignKeyConstraint(["project_id"], ["evaluation_projects.id"], name="fk_eval_reference_operation_project"),
+    CheckConstraint("length(operation_id) = 36", name="ck_eval_reference_operation_id"),
+    CheckConstraint(
+        "operation_kind IN ('input_snapshot_freeze','candidate_create','candidate_replace','decision','reference_set_create','body_reveal')",
+        name="ck_eval_reference_operation_kind",
+    ),
+    CheckConstraint(
+        "(resource_sha256 IS NULL OR (length(resource_sha256) = 64 AND resource_sha256 = lower(resource_sha256)))",
+        name="ck_eval_reference_operation_resource_hash",
+    ),
+    CheckConstraint("outcome IN ('committed','allowed','denied')", name="ck_eval_reference_operation_outcome"),
+    CheckConstraint("length(receipt_sha256) = 64 AND receipt_sha256 = lower(receipt_sha256)", name="ck_eval_reference_operation_receipt_hash"),
+)
+Index("ix_eval_reference_operations_project_created", evaluation_dat02_operations.c.project_id, evaluation_dat02_operations.c.created_at)

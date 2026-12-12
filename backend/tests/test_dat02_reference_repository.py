@@ -242,6 +242,25 @@ async def test_rejection_is_terminal_and_invalid_decision_receipts_are_not_proje
 
 
 @pytest.mark.asyncio
+async def test_operation_receipt_is_read_only_and_operation_ids_are_global(reference_env):
+    repository, sessions, _store, project, _dataset, input_revision = reference_env
+    create_operation = operation_id()
+    candidate = await repository.create_reference_candidate("owner", project["id"], input_revision["id"], "q1", create_operation, ReferenceContentInput(plain_text="Answer"), reference_source())
+    receipt = await repository.get_operation_receipt("owner", project["id"], create_operation)
+    assert receipt.outcome == "committed"
+    assert receipt.operation_kind == "candidate_create"
+    assert receipt.resource_id == candidate.id
+    assert await repository.get_operation_receipt("owner", project["id"], operation_id()) is None
+
+    with pytest.raises(Conflict):
+        await repository.record_reference_decision("owner", project["id"], candidate.id, 0, "approved", "reuse forbidden across operation kinds", create_operation)
+    async with sessions() as session:
+        operation_rows = (await session.execute(select(t.evaluation_dat02_operations).where(t.evaluation_dat02_operations.c.operation_id == create_operation))).mappings().all()
+        assert len(operation_rows) == 1
+        assert operation_rows[0]["operation_kind"] == "candidate_create"
+
+
+@pytest.mark.asyncio
 async def test_reference_repository_hides_metadata_across_owners(reference_env):
     repository, _sessions, _store, project, _dataset, input_revision = reference_env
     candidate = await repository.create_reference_candidate("owner", project["id"], input_revision["id"], "q1", operation_id(), ReferenceContentInput(plain_text="Answer"), reference_source())

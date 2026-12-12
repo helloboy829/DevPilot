@@ -16,6 +16,7 @@ IMMUTABLE_TABLES = (
     "evaluation_reference_sets",
     "evaluation_reference_set_items",
     "evaluation_reference_access_audit",
+    "evaluation_dat02_operations",
 )
 
 
@@ -294,6 +295,39 @@ def upgrade():
         ["reference_revision_id", "created_at"],
     )
 
+    op.create_table(
+        "evaluation_dat02_operations",
+        sa.Column("operation_id", sa.String(36), primary_key=True),
+        sa.Column("project_id", sa.String(64), nullable=False),
+        sa.Column("operation_kind", sa.String(32), nullable=False),
+        sa.Column("resource_id", sa.String(64), nullable=False),
+        sa.Column("resource_sha256", sa.String(64), nullable=True),
+        sa.Column("actor_id", sa.String(64), nullable=False),
+        sa.Column("outcome", sa.String(16), nullable=False),
+        sa.Column("receipt_sha256", sa.String(64), nullable=False),
+        sa.Column("created_at", sa.String(40), nullable=False),
+        sa.ForeignKeyConstraint(["project_id"], ["evaluation_projects.id"], name="fk_eval_reference_operation_project"),
+        sa.CheckConstraint("length(operation_id) = 36", name="ck_eval_reference_operation_id"),
+        sa.CheckConstraint(
+            "operation_kind IN ('input_snapshot_freeze','candidate_create','candidate_replace','decision','reference_set_create','body_reveal')",
+            name="ck_eval_reference_operation_kind",
+        ),
+        sa.CheckConstraint(
+            "(resource_sha256 IS NULL OR (length(resource_sha256) = 64 AND resource_sha256 = lower(resource_sha256)))",
+            name="ck_eval_reference_operation_resource_hash",
+        ),
+        sa.CheckConstraint("outcome IN ('committed','allowed','denied')", name="ck_eval_reference_operation_outcome"),
+        sa.CheckConstraint(
+            "length(receipt_sha256) = 64 AND receipt_sha256 = lower(receipt_sha256)",
+            name="ck_eval_reference_operation_receipt_hash",
+        ),
+    )
+    op.create_index(
+        "ix_eval_reference_operations_project_created",
+        "evaluation_dat02_operations",
+        ["project_id", "created_at"],
+    )
+
     _create_immutability_guards()
 
 
@@ -309,6 +343,8 @@ def downgrade():
                 op.execute(f"DROP TRIGGER IF EXISTS {trigger} ON {table_name}")
                 op.execute(f"DROP FUNCTION IF EXISTS reject_{table_name}_{suffix}()")
 
+    op.drop_index("ix_eval_reference_operations_project_created", table_name="evaluation_dat02_operations")
+    op.drop_table("evaluation_dat02_operations")
     op.drop_index("ix_eval_reference_access_audit_revision_time", table_name="evaluation_reference_access_audit")
     op.drop_table("evaluation_reference_access_audit")
     op.drop_table("evaluation_reference_set_items")

@@ -94,6 +94,7 @@ ADDITIONS = (
         "evaluation_reference_sets",
         "evaluation_reference_set_items",
         "evaluation_reference_access_audit",
+        "evaluation_dat02_operations",
     },
 )
 PASSWORD = "SYNTHETIC_RECOVERY_PASSWORD_ONLY"

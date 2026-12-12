@@ -21,11 +21,13 @@ from app.evaluation.references import (
     ReferenceContentInput,
     ReferenceDecisionDTO,
     ReferenceMetadataDTO,
+    ReferenceOperationDTO,
     ReferenceRevisionDocument,
     ReferenceSetDTO,
     ReferenceSetItem,
     ReferenceSourceDTO,
     ReferenceStatus,
+    operation_receipt_hash,
     reference_revision_hash,
     reference_set_hash,
 )
@@ -110,6 +112,69 @@ class ReferenceRepository:
         self.artifact_store = artifact_store
 
     @staticmethod
+    async def _record_operation(
+        session,
+        *,
+        operation_id: str,
+        project_id: str,
+        operation_kind: str,
+        resource_id: str,
+        resource_sha256: str | None,
+        actor_id: str,
+        outcome: str,
+        created_at: str,
+    ) -> None:
+        receipt_document = {
+            "operation_id": operation_id,
+            "project_id": project_id,
+            "operation_kind": operation_kind,
+            "resource_id": resource_id,
+            "resource_sha256": resource_sha256,
+            "actor_id": actor_id,
+            "outcome": outcome,
+            "created_at": created_at,
+        }
+        await session.execute(
+            insert(t.evaluation_dat02_operations).values(
+                **receipt_document,
+                receipt_sha256=operation_receipt_hash(receipt_document),
+            )
+        )
+
+    async def get_operation_receipt(self, owner: str, project_id: str, operation_id: str) -> ReferenceOperationDTO | None:
+        operation_id = _operation(operation_id)
+        async with self.sf() as session:
+            await self._project(session, owner, project_id)
+            row = (
+                (
+                    await session.execute(
+                        select(t.evaluation_dat02_operations).where(
+                            t.evaluation_dat02_operations.c.project_id == project_id,
+                            t.evaluation_dat02_operations.c.operation_id == operation_id,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                return None
+            receipt = {key: row[key] for key in ("operation_id", "project_id", "operation_kind", "resource_id", "resource_sha256", "actor_id", "outcome", "created_at")}
+            if operation_receipt_hash(receipt) != row["receipt_sha256"]:
+                raise Conflict
+            return ReferenceOperationDTO(
+                operation_id=row["operation_id"],
+                project_id=row["project_id"],
+                operation_kind=row["operation_kind"],
+                resource_id=row["resource_id"],
+                resource_sha256=row["resource_sha256"],
+                actor_id=row["actor_id"],
+                outcome=row["outcome"],
+                receipt_sha256=row["receipt_sha256"],
+                created_at=_parse_time(row["created_at"]),
+            )
+
+    @staticmethod
     async def _project(session, owner: str, project_id: str) -> None:
         row = (await session.execute(select(t.projects.c.id).where(t.projects.c.id == project_id, t.projects.c.owner_id == owner))).first()
         if row is None:
@@ -189,6 +254,67 @@ class ReferenceRepository:
             created_at=_parse_time(revision["created_at"]),
             decision_revision=decision_revision,
         )
+
+    async def list_reference_metadata(self, owner: str, project_id: str, input_revision_id: str | None = None) -> list[ReferenceMetadataDTO]:
+        async with self.sf() as session:
+            await self._project(session, owner, project_id)
+            statement = select(t.evaluation_reference_revisions).where(t.evaluation_reference_revisions.c.project_id == project_id)
+            if input_revision_id is not None:
+                statement = statement.where(t.evaluation_reference_revisions.c.input_revision_id == input_revision_id)
+            statement = statement.order_by(
+                t.evaluation_reference_revisions.c.input_revision_id,
+                t.evaluation_reference_revisions.c.sample_id,
+                t.evaluation_reference_revisions.c.revision,
+            )
+            rows = (await session.execute(statement)).mappings().all()
+            results = []
+            for row in rows:
+                revision = dict(row)
+                status, decision_revision = await self._decision_state(session, revision)
+                results.append(self._metadata(revision, status, decision_revision))
+            return results
+
+    async def get_reference_set(self, owner: str, project_id: str, reference_set_id: str) -> ReferenceSetDTO:
+        async with self.sf() as session:
+            await self._project(session, owner, project_id)
+            row = (
+                (
+                    await session.execute(
+                        select(t.evaluation_reference_sets).where(
+                            t.evaluation_reference_sets.c.id == reference_set_id,
+                            t.evaluation_reference_sets.c.project_id == project_id,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                raise NotFound
+            item_rows = (await session.execute(select(t.evaluation_reference_set_items).where(t.evaluation_reference_set_items.c.reference_set_id == reference_set_id).order_by(t.evaluation_reference_set_items.c.sample_id))).mappings().all()
+            items = [
+                ReferenceSetItem(
+                    sample_id=item["sample_id"],
+                    status=item["status"],
+                    reference_revision_id=item["reference_revision_id"],
+                    content_sha256=item["content_sha256"],
+                )
+                for item in item_rows
+            ]
+            if len(items) != row["item_count"] or reference_set_hash(items) != row["reference_set_hash"]:
+                raise Conflict
+            return ReferenceSetDTO(
+                id=row["id"],
+                project_id=row["project_id"],
+                input_revision_id=row["input_revision_id"],
+                revision=row["revision"],
+                operation_id=row["operation_id"],
+                reference_set_hash=row["reference_set_hash"],
+                item_count=row["item_count"],
+                items=items,
+                created_by=row["created_by"],
+                created_at=_parse_time(row["created_at"]),
+            )
 
     async def get_reference_metadata(self, owner: str, project_id: str, reference_revision_id: str) -> ReferenceMetadataDTO:
         async with self.sf() as session:
@@ -328,6 +454,17 @@ class ReferenceRepository:
                 if current_revision != expected_previous_revision:
                     raise Conflict
                 await session.execute(insert(t.evaluation_reference_revisions).values(**row))
+                await self._record_operation(
+                    session,
+                    operation_id=operation_id,
+                    project_id=project_id,
+                    operation_kind="candidate_create" if expected_previous_revision == 0 else "candidate_replace",
+                    resource_id=revision_id,
+                    resource_sha256=content_sha256,
+                    actor_id=owner,
+                    outcome="committed",
+                    created_at=created_at,
+                )
         except IntegrityError as exc:
             raise Conflict from exc
         return await self.get_reference_metadata(owner, project_id, revision_id)
@@ -432,6 +569,17 @@ class ReferenceRepository:
                     "created_at": created_at,
                 }
                 await session.execute(insert(t.evaluation_reference_decisions).values(**row))
+                await self._record_operation(
+                    session,
+                    operation_id=operation_id,
+                    project_id=project_id,
+                    operation_kind="decision",
+                    resource_id=reference_revision_id,
+                    resource_sha256=revision["content_sha256"],
+                    actor_id=owner,
+                    outcome="committed",
+                    created_at=created_at,
+                )
         except IntegrityError as exc:
             raise Conflict from exc
         return ReferenceDecisionDTO(
@@ -487,6 +635,7 @@ class ReferenceRepository:
                             raise ValueError
                     except (CandidateArtifactStoreError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
                         allowed = False
+                access_created_at = _iso(_now())
                 await session.execute(
                     insert(t.evaluation_reference_access_audit).values(
                         id=uuid4().hex,
@@ -497,8 +646,19 @@ class ReferenceRepository:
                         purpose=purpose,
                         operation_id=operation_id,
                         outcome="allowed" if allowed else "denied",
-                        created_at=_iso(_now()),
+                        created_at=access_created_at,
                     )
+                )
+                await self._record_operation(
+                    session,
+                    operation_id=operation_id,
+                    project_id=project_id,
+                    operation_kind="body_reveal",
+                    resource_id=reference_revision_id,
+                    resource_sha256=revision["content_sha256"],
+                    actor_id=owner,
+                    outcome="allowed" if allowed else "denied",
+                    created_at=access_created_at,
                 )
                 denied = not allowed
         except IntegrityError as exc:
@@ -594,6 +754,17 @@ class ReferenceRepository:
                         }
                         for item in items
                     ],
+                )
+                await self._record_operation(
+                    session,
+                    operation_id=operation_id,
+                    project_id=project_id,
+                    operation_kind="reference_set_create",
+                    resource_id=set_id,
+                    resource_sha256=digest,
+                    actor_id=owner,
+                    outcome="committed",
+                    created_at=created_at,
                 )
         except IntegrityError as exc:
             raise Conflict from exc

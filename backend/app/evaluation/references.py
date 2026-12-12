@@ -102,6 +102,18 @@ class ReferenceSetItem(_StrictDTO):
         return self
 
 
+class ReferenceOperationDTO(_StrictDTO):
+    operation_id: str
+    project_id: str
+    operation_kind: Literal["input_snapshot_freeze", "candidate_create", "candidate_replace", "decision", "reference_set_create", "body_reveal"]
+    resource_id: str
+    resource_sha256: str | None
+    actor_id: str
+    outcome: Literal["committed", "allowed", "denied"]
+    receipt_sha256: str
+    created_at: datetime
+
+
 class ReferenceSetDTO(_StrictDTO):
     id: str
     project_id: str
@@ -118,6 +130,11 @@ class ReferenceSetDTO(_StrictDTO):
 def _canonical_hash(value: Any) -> str:
     encoded = json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def operation_receipt_hash(document: dict[str, Any]) -> str:
+    """Hash immutable operation metadata only; never include body contents."""
+    return _canonical_hash(document)
 
 
 def legacy_dataset_hash(source: dict, purpose: str, samples: list[QASample]) -> str:

@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.evaluation import tables as t
 from app.evaluation.datasets import QASample, SourceDeclaration, dataset_hash
-from app.evaluation.references import input_snapshot_hash
+from app.evaluation.references import input_snapshot_hash, operation_receipt_hash
 
 
 class NotFound(Exception):
@@ -138,12 +138,30 @@ class EvaluationRepository:
             return None
         async with self.sf() as session:
             await self._project(session, owner, project_id)
+            receipt = (
+                (
+                    await session.execute(
+                        select(t.evaluation_dat02_operations).where(
+                            t.evaluation_dat02_operations.c.project_id == project_id,
+                            t.evaluation_dat02_operations.c.operation_id == operation_id,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if receipt is None or receipt["operation_kind"] != "input_snapshot_freeze":
+                return None
+            receipt_document = {key: receipt[key] for key in ("operation_id", "project_id", "operation_kind", "resource_id", "resource_sha256", "actor_id", "outcome", "created_at")}
+            if operation_receipt_hash(receipt_document) != receipt["receipt_sha256"]:
+                raise Conflict
             row = (
                 (
                     await session.execute(
                         select(t.evaluation_input_revisions).where(
                             t.evaluation_input_revisions.c.project_id == project_id,
                             t.evaluation_input_revisions.c.operation_id == operation_id,
+                            t.evaluation_input_revisions.c.id == receipt["resource_id"],
                         )
                     )
                 )
@@ -218,6 +236,22 @@ class EvaluationRepository:
                     for sample in persisted
                 ]
                 await session.execute(insert(t.evaluation_input_revision_samples), sample_rows)
+                operation_document = {
+                    "operation_id": operation_id,
+                    "project_id": project_id,
+                    "operation_kind": "input_snapshot_freeze",
+                    "resource_id": snapshot_id,
+                    "resource_sha256": input_hash,
+                    "actor_id": owner,
+                    "outcome": "committed",
+                    "created_at": snapshot["created_at"],
+                }
+                await session.execute(
+                    insert(t.evaluation_dat02_operations).values(
+                        **operation_document,
+                        receipt_sha256=operation_receipt_hash(operation_document),
+                    )
+                )
                 return snapshot
         except IntegrityError as exc:
             # The (dataset_id, source revision) unique constraint fences concurrent/duplicate freezes.

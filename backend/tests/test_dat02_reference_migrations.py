@@ -26,6 +26,7 @@ DAT02_TABLES = {
     "evaluation_reference_sets",
     "evaluation_reference_set_items",
     "evaluation_reference_access_audit",
+    "evaluation_dat02_operations",
 }
 LEGACY_TABLES = {"evaluation_datasets", "evaluation_samples", "evaluation_references", "evaluation_data_audit"}
 
@@ -76,18 +77,20 @@ async def test_dat02_v2_snapshot_schema_pins_input_and_reference_rows(engine):
             reference_revisions = inspector.get_columns("evaluation_reference_revisions")
             reference_sets = inspector.get_columns("evaluation_reference_sets")
             access_audit = inspector.get_columns("evaluation_reference_access_audit")
+            operations = inspector.get_columns("evaluation_dat02_operations")
             return (
                 {column["name"] for column in input_revisions},
                 {column["name"] for column in input_samples},
                 {column["name"] for column in reference_revisions},
                 {column["name"] for column in reference_sets},
                 {column["name"] for column in access_audit},
+                {column["name"] for column in operations},
                 inspector.get_pk_constraint("evaluation_input_revision_samples"),
                 inspector.get_unique_constraints("evaluation_input_revision_samples"),
                 inspector.get_foreign_keys("evaluation_reference_set_items"),
             )
 
-        input_revision_columns, input_columns, reference_columns, set_columns, audit_columns, sample_pk, sample_uniques, set_item_fks = await connection.run_sync(inspect_contract)
+        input_revision_columns, input_columns, reference_columns, set_columns, audit_columns, operation_columns, sample_pk, sample_uniques, set_item_fks = await connection.run_sync(inspect_contract)
 
     assert "operation_id" in input_revision_columns
     assert input_columns == {"input_revision_id", "project_id", "sample_id", "input", "source_ref", "slice_tag"}
@@ -95,6 +98,8 @@ async def test_dat02_v2_snapshot_schema_pins_input_and_reference_rows(engine):
     assert {"operation_id", "source_sha256", "content_sha256", "content_bytes", "artifact_id"} <= reference_columns
     assert "operation_id" in set_columns
     assert not ({"body", "plain_text", "expected", "content"} & audit_columns)
+    assert {"operation_id", "operation_kind", "project_id", "resource_id", "resource_sha256", "outcome", "receipt_sha256"} <= operation_columns
+    assert not ({"body", "plain_text", "expected", "content"} & operation_columns)
     assert set(sample_pk["constrained_columns"]) == {"input_revision_id", "sample_id"}
     assert any(set(item["column_names"]) == {"input_revision_id", "project_id", "sample_id"} for item in sample_uniques)
     assert any(set(fk["constrained_columns"]) >= {"input_revision_id", "project_id", "sample_id"} for fk in set_item_fks)
@@ -242,6 +247,15 @@ async def test_dat02_migration_is_additive_and_reversible(engine):
                 "'00000000-0000-4000-8000-000000000002', 'allowed', 'now')"
             )
         )
+        await connection.execute(
+            text(
+                "INSERT INTO evaluation_dat02_operations "
+                "(operation_id, project_id, operation_kind, resource_id, resource_sha256, actor_id, outcome, receipt_sha256, created_at) "
+                "VALUES ('00000000-0000-4000-8000-000000000007', 'project-dat02', 'candidate_create', 'ref-r1', "
+                "'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 'owner', 'committed', "
+                "'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', 'now')"
+            )
+        )
 
     with pytest.raises(IntegrityError):
         async with engine.begin() as connection:
@@ -266,11 +280,15 @@ async def test_dat02_migration_is_additive_and_reversible(engine):
         async with engine.begin() as connection:
             await connection.execute(text("UPDATE evaluation_reference_access_audit SET outcome = 'denied' WHERE id = 'access-r1'"))
 
+    with pytest.raises(IntegrityError):
+        async with engine.begin() as connection:
+            await connection.execute(text("UPDATE evaluation_dat02_operations SET outcome = 'denied' WHERE operation_id = '00000000-0000-4000-8000-000000000007'"))
+
     async with engine.connect() as connection:
         differences = await connection.run_sync(lambda conn: compare_metadata(MigrationContext.configure(conn, opts={"version_table": "devpilot_alembic_version"}), tables.metadata))
         assert differences == []
         immutable_triggers = await connection.execute(text("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'tr_evaluation_%_immutable_%'"))
-        assert len(immutable_triggers.all()) == 14
+        assert len(immutable_triggers.all()) == 16
 
     await asyncio.to_thread(command.downgrade, migration_config(engine.url), "eval_0033")
     names_after = await table_names(engine)

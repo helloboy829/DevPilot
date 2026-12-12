@@ -216,28 +216,31 @@
 - `GET /api/evaluation/projects/{project_id}/reference-revisions`
 - `GET /api/evaluation/projects/{project_id}/reference-revisions/{revision_id}` (metadata only)
 - `POST /api/evaluation/projects/{project_id}/reference-revisions` (candidate creation)
+- `POST /api/evaluation/projects/{project_id}/reference-revisions/{revision_id}/revisions` (create a replacement candidate revision)
+- `GET /api/evaluation/projects/{project_id}/reference-operations/{operation_id}` (read-only exact-ID reconciliation)
 - `POST /api/evaluation/projects/{project_id}/reference-revisions/{revision_id}/decisions` (approve/reject/revoke)
 - `POST /api/evaluation/projects/{project_id}/reference-sets` (freeze a set snapshot)
 - `GET /api/evaluation/projects/{project_id}/reference-sets/{set_id}` (metadata/items, no body)
 - Explicit reveal route must be separate from ordinary result routes and require a purpose/operation ID; once revoked, it must deny the body even for historical bindings.
 
-- [ ] **Step 1: Add failing API tests.**
+- [x] **Step 1: Add failing API tests.**
 
   Test authenticated human owner access, cross-owner not-found behavior, strict body limits, exact operation ID retention, no automatic retry, approval/revocation status responses, metadata-only body omission, and generic errors for unauthorized reveal.
 
-- [ ] **Step 2: Run router tests to verify routes are absent or reject the new DTOs.**
+- [x] **Step 2: Run router tests to verify routes are absent or reject the new DTOs.**
 
   ```powershell
   cd backend
   $env:PYTHONPATH='.'
   uv run pytest tests/test_dat02_reference_router.py tests/test_evaluation_member_access.py -q --tb=short
   ```
+  Initial TDD red observed: test collection failed because the new `evaluation_references` router did not exist.
 
-- [ ] **Step 3: Implement Pydantic payloads and routes.**
+- [x] **Step 3: Implement Pydantic payloads and routes.**
 
   Use the existing human-member dependency and project scope checks. Return bounded safe DTOs, `Cache-Control: private, no-store` for sensitive reads, and stable error categories. A POST with unknown outcome returns an operation receipt; the client may only GET that exact operation ID.
 
-- [ ] **Step 4: Run API tests and commit.**
+- [x] **Step 4: Run API tests and commit.**
 
   ```powershell
   uv run pytest tests/test_dat02_reference_router.py tests/test_evaluation_member_access.py -q --tb=short
