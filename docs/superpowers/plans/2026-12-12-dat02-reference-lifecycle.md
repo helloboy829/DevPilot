@@ -161,8 +161,9 @@
 ## Task 3: Implement Reference Revision Repository and Append-Only Decisions
 
 **Files:**
-- Modify: `backend/app/evaluation/references.py`
-- Create: `backend/app/evaluation/reference_repository.py`
+- Modify: `backend/app/evaluation/references.py` for strict source/metadata/decision/set DTOs.
+- Modify: `backend/app/evaluation/tables.py` and `backend/app/evaluation/migrations/versions/eval_0034_dat02_reference_lifecycle.py` for per-reference decision revisions and constrained access purposes.
+- Create: `backend/app/evaluation/reference_repository.py`; reuse the existing encrypted `MaterialCandidateArtifactStore` with a deterministic input-revision/sample binding.
 - Test: `backend/tests/test_dat02_reference_repository.py`
 
 **Interfaces:**
@@ -174,11 +175,11 @@
 - `build_reference_set(owner, project_id, input_revision_id, required_sample_ids: tuple[str, ...], operation_id) -> ReferenceSetDTO`
 - All writes use owner/project checks, optimistic revision checks, operation UUID uniqueness, canonical receipt verification, and no replay after uncertain outcomes.
 
-- [ ] **Step 1: Write failing repository tests.**
+- [x] **Step 1: Write failing repository tests.**
 
-  Add tests for candidate creation, body hash stability, replacement creating a new revision, approval binding exact hash, rejection, revocation, duplicate operation IDs, cross-owner not-found behavior, and historical metadata retention. Add a test that revocation blocks a new reference set while an old set remains readable as metadata.
+  Add tests for candidate creation/encrypted storage, source/content hash stability, replacement creating a new revision, approval bound to the exact hash, rejected/revoked terminal transitions, decision receipt verification, duplicate operation IDs, cross-owner not-found behavior, and historical metadata retention. Reveal tests verify purpose-specific access audit and prove that revocation blocks all later body reads and new reference sets while old set metadata remains immutable.
 
-- [ ] **Step 2: Run repository tests to verify absence of the repository/service.**
+- [x] **Step 2: Run repository tests to verify absence of the repository/service.**
 
   Run:
   ```powershell
@@ -186,17 +187,17 @@
   $env:PYTHONPATH='.'
   uv run pytest tests/test_dat02_reference_repository.py -q --tb=short
   ```
-  Expected: imports or repository methods fail before implementation.
+  Initial TDD red observed: test collection failed on the missing strict `ReferenceSourceDTO` and repository module.
 
-- [ ] **Step 3: Implement immutable revision creation and decision transitions.**
+- [x] **Step 3: Implement immutable revision creation and decision transitions.**
 
   Store only bounded/protected content according to existing artifact-store policy. Derive `revoked` in current projections from the latest valid decision chain; do not update the original approved revision row. Enforce: candidate -> approved/rejected; approved -> revoked; revoked/rejected -> no direct approval without a new revision.
 
-- [ ] **Step 4: Implement metadata-only and explicit reveal projections.**
+- [x] **Step 4: Implement metadata-only and explicit reveal projections.**
 
   Metadata reads return ID, sample ID, input revision binding, status, hashes, decision revision, and audit timestamps but never body text. Body reads require an explicit purpose, owner scope, operation ID, current authorization, and append-only access audit; revoked bodies are not returned through ordinary result/evidence paths.
 
-- [ ] **Step 5: Run repository tests and commit.**
+- [x] **Step 5: Run repository tests and commit.**
 
   ```powershell
   uv run pytest tests/test_dat02_reference_repository.py -q --tb=short

@@ -227,8 +227,8 @@ async def test_dat02_migration_is_additive_and_reversible(engine):
         await connection.execute(
             text(
                 "INSERT INTO evaluation_reference_decisions "
-                "(id, project_id, reference_revision_id, content_sha256, decision, actor_id, reason, operation_id, receipt_sha256, created_at) "
-                "VALUES ('decision-r1', 'project-dat02', 'ref-r1', "
+                "(id, revision, project_id, reference_revision_id, content_sha256, decision, actor_id, reason, operation_id, receipt_sha256, created_at) "
+                "VALUES ('decision-r1', 1, 'project-dat02', 'ref-r1', "
                 "'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 'approved', 'reviewer', 'approved fixture', "
                 "'00000000-0000-4000-8000-000000000001', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', 'now')"
             )

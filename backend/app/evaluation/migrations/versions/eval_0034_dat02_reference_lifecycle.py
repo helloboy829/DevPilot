@@ -144,6 +144,7 @@ def upgrade():
     op.create_table(
         "evaluation_reference_decisions",
         sa.Column("id", sa.String(64), primary_key=True),
+        sa.Column("revision", sa.Integer, nullable=False),
         sa.Column("project_id", sa.String(64), nullable=False),
         sa.Column("reference_revision_id", sa.String(64), nullable=False),
         sa.Column("content_sha256", sa.String(64), nullable=False),
@@ -163,6 +164,9 @@ def upgrade():
             name="fk_eval_reference_decision_revision_hash",
         ),
         sa.UniqueConstraint("operation_id", name="uq_eval_reference_decision_operation"),
+        sa.UniqueConstraint("reference_revision_id", "revision", name="uq_eval_reference_decision_revision"),
+        sa.CheckConstraint("revision >= 1", name="ck_eval_reference_decision_revision"),
+        sa.CheckConstraint("length(operation_id) = 36", name="ck_eval_reference_decision_operation"),
         sa.CheckConstraint("decision IN ('approved','rejected','revoked')", name="ck_eval_reference_decision_kind"),
         sa.CheckConstraint(
             "length(content_sha256) = 64 AND content_sha256 = lower(content_sha256)",
@@ -276,6 +280,8 @@ def upgrade():
             name="fk_eval_reference_access_audit_revision",
         ),
         sa.UniqueConstraint("operation_id", name="uq_eval_reference_access_audit_operation"),
+        sa.CheckConstraint("length(operation_id) = 36", name="ck_eval_reference_access_audit_operation"),
+        sa.CheckConstraint("purpose IN ('reference_review','automatic_evaluation','manual_assessment')", name="ck_eval_reference_access_audit_purpose"),
         sa.CheckConstraint("outcome IN ('allowed','denied')", name="ck_eval_reference_access_audit_outcome"),
         sa.CheckConstraint(
             "length(content_sha256) = 64 AND content_sha256 = lower(content_sha256)",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -19,6 +20,13 @@ _MAX_REFERENCE_BYTES = 1_048_576
 
 class _StrictDTO(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, hide_input_in_errors=True)
+
+
+class ReferenceSourceDTO(_StrictDTO):
+    label: str = Field(min_length=1, max_length=160)
+    reference: str = Field(min_length=1, max_length=500)
+    authorization_basis: str = Field(min_length=1, max_length=1000)
+    attested: Literal[True]
 
 
 class ReferenceContentInput(_StrictDTO):
@@ -50,6 +58,34 @@ class ReferenceRevisionDocument(_StrictDTO):
     source_sha256: str = Field(pattern=_HASH)
 
 
+class ReferenceMetadataDTO(_StrictDTO):
+    id: str
+    project_id: str
+    input_revision_id: str
+    sample_id: str
+    revision: int
+    status: ReferenceStatus
+    content_sha256: str
+    content_bytes: int
+    source_sha256: str
+    created_by: str
+    created_at: datetime
+    decision_revision: int
+
+
+class ReferenceDecisionDTO(_StrictDTO):
+    id: str
+    reference_revision_id: str
+    revision: int
+    decision: Literal["approved", "rejected", "revoked"]
+    content_sha256: str
+    actor_id: str
+    reason: str
+    operation_id: str
+    receipt_sha256: str
+    created_at: datetime
+
+
 class ReferenceSetItem(_StrictDTO):
     sample_id: str = Field(min_length=1, max_length=80)
     reference_revision_id: str | None = Field(default=None, min_length=1, max_length=64)
@@ -64,6 +100,19 @@ class ReferenceSetItem(_StrictDTO):
         elif self.reference_revision_id is None or self.content_sha256 is None:
             raise ValueError("reference status requires revision and content hash")
         return self
+
+
+class ReferenceSetDTO(_StrictDTO):
+    id: str
+    project_id: str
+    input_revision_id: str
+    revision: int
+    operation_id: str
+    reference_set_hash: str
+    item_count: int
+    items: list[ReferenceSetItem]
+    created_by: str
+    created_at: datetime
 
 
 def _canonical_hash(value: Any) -> str:

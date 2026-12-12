@@ -26,7 +26,7 @@ For v2, `input_hash` is SHA-256 over UTF-8 JSON with `ensure_ascii=true`, sorted
 
 ### 3.2 Reference revision
 
-An immutable content revision for one case. A row exists only when content exists; it binds to an exact input sample by `(input_revision_id, project_id, sample_id)` and stores revision ID/number, unique operation UUID, canonical content SHA-256 and byte count, protected artifact ID, source SHA-256, creator, and creation time—never plaintext or lifecycle status. `not_provided` is represented by no revision row and an explicit `not_provided` item in a reference-set snapshot. The canonical `qa-reference-revision.v2` hash covers only these immutable identity/content/source fields, never approval/rejection/revocation status or decision metadata. Changing text or source binding creates a new revision and never overwrites an earlier revision.
+An immutable content revision for one case. The encrypted artifact contains canonical UTF-8 JSON with exactly `schema` (`qa-reference-content.v2`), `body`, and `source`; object keys are sorted, separators are compact, and `ensure_ascii=false`. `content_sha256` and `content_bytes` bind those exact canonical artifact bytes; `source_sha256` is SHA-256 over the canonical JSON serialization of the strict source declaration. A row exists only when content exists; it binds to an exact input sample by `(input_revision_id, project_id, sample_id)` and stores revision ID/number, unique operation UUID, those hashes/sizes, protected artifact ID, creator, and creation time—never plaintext or lifecycle status. `not_provided` is represented by no revision row and an explicit `not_provided` item in a reference-set snapshot. The canonical `qa-reference-revision.v2` hash covers only these immutable identity/content/source fields, never approval/rejection/revocation status or decision metadata. Changing text or source binding creates a new revision and never overwrites an earlier revision.
 
 The reference lifecycle is:
 
@@ -35,7 +35,7 @@ The reference lifecycle is:
 - `approved`: a review decision binds this exact revision and content hash;
 - `rejected`: this revision is explicitly rejected and is not eligible for gold/reference metrics.
 
-Approval and rejection are append-only decisions. The effective projection is `candidate` when no decision exists, `approved` or `rejected` after the corresponding decision, and `revoked` after a valid revocation of an approved revision. Revocation is an append-only decision/event and does not mutate the revision or erase its historical approval.
+Approval and rejection are append-only decisions. Each per-reference decision has a contiguous revision number, unique operation UUID, and canonical integrity receipt bound to the exact revision/hash and actor/reason/time. The effective projection is `candidate` when no decision exists, `approved` or `rejected` after the corresponding decision, and `revoked` after a valid revocation of an approved revision. Consumers verify the decision sequence and receipts before projecting status. Revocation is an append-only decision/event and does not mutate the revision or erase its historical approval.
 
 ### 3.3 Reference-set snapshot
 
@@ -96,7 +96,7 @@ Legacy v1 dataset/plan/run hashes remain readable under their original canonical
 - v1 `expected` is not inferred to be approved;
 - new v2 plans cannot bind a legacy reference as approved without an explicit new reference revision and approval decision.
 
-Persist immutable input revisions, input revision sample rows, immutable reference content revisions, append-only decisions, immutable reference sets/items, and a separate append-only `evaluation_reference_access_audit` table. The access audit records actor, purpose, operation ID, exact reference revision/hash, timestamp, and outcome; no body text is copied into the audit row. The migration must be additive and reversible according to the repository's migration/recovery rules. It must preserve existing rows, foreign-key ownership, and audit history on both SQLite and PostgreSQL.
+Persist immutable input revisions, input revision sample rows, immutable reference content revisions, append-only decisions, immutable reference sets/items, and a separate append-only `evaluation_reference_access_audit` table. The access audit records actor, purpose (`reference_review`, `automatic_evaluation`, or `manual_assessment`), operation ID, exact reference revision/hash, timestamp, and outcome; no body text is copied into the audit row. The migration must be additive and reversible according to the repository's migration/recovery rules. It must preserve existing rows, foreign-key ownership, and audit history on both SQLite and PostgreSQL.
 
 ## 8. Required API and UI behavior for the implementation phase
 
