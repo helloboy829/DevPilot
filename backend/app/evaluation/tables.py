@@ -1383,3 +1383,121 @@ material_candidate_operations = Table(
     ),
     CheckConstraint("length(owner_id) BETWEEN 1 AND 64", name="ck_material_candidate_operation_owner"),
 )
+
+# DAT-02 v2 immutable input/reference snapshots and append-only decisions.
+evaluation_input_revisions = Table(
+    "evaluation_input_revisions",
+    metadata,
+    Column("id", String(64), primary_key=True),
+    Column("project_id", String(64), nullable=False),
+    Column("dataset_id", String(64), nullable=False),
+    Column("revision", Integer, nullable=False),
+    Column("input_hash", String(64), nullable=False),
+    Column("sample_count", Integer, nullable=False),
+    Column("schema_version", String(32), nullable=False),
+    Column("created_by", String(64), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    ForeignKeyConstraint(["project_id", "dataset_id"], ["evaluation_datasets.project_id", "evaluation_datasets.id"], name="fk_eval_input_revision_dataset"),
+    UniqueConstraint("dataset_id", "revision", name="uq_eval_input_revision_number"),
+    UniqueConstraint("id", "project_id", name="uq_eval_input_revision_project"),
+    UniqueConstraint("id", "input_hash", name="uq_eval_input_revision_hash"),
+    CheckConstraint("revision >= 1 AND sample_count BETWEEN 1 AND 500", name="ck_eval_input_revision_counts"),
+    CheckConstraint("length(input_hash) = 64 AND input_hash = lower(input_hash)", name="ck_eval_input_revision_hash"),
+)
+Index("ix_eval_input_revision_dataset", evaluation_input_revisions.c.project_id, evaluation_input_revisions.c.dataset_id, evaluation_input_revisions.c.revision)
+
+evaluation_reference_revisions = Table(
+    "evaluation_reference_revisions",
+    metadata,
+    Column("id", String(64), primary_key=True),
+    Column("project_id", String(64), nullable=False),
+    Column("input_revision_id", String(64), nullable=False),
+    Column("sample_id", String(80), nullable=False),
+    Column("revision", Integer, nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("content_sha256", String(64), nullable=True),
+    Column("content_bytes", Integer, nullable=True),
+    Column("artifact_id", String(64), nullable=True),
+    Column("created_by", String(64), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    ForeignKeyConstraint(["input_revision_id", "project_id"], ["evaluation_input_revisions.id", "evaluation_input_revisions.project_id"], name="fk_eval_reference_revision_input"),
+    UniqueConstraint("input_revision_id", "sample_id", "revision", name="uq_eval_reference_revision_number"),
+    UniqueConstraint("id", "project_id", "content_sha256", name="uq_eval_reference_revision_hash_binding"),
+    CheckConstraint("revision >= 1", name="ck_eval_reference_revision_number"),
+    CheckConstraint("status IN ('not_provided','candidate','approved','rejected')", name="ck_eval_reference_revision_status"),
+    CheckConstraint(
+        (
+            "(status = 'not_provided' AND content_sha256 IS NULL AND content_bytes IS NULL AND artifact_id IS NULL) OR "
+            "(status <> 'not_provided' AND content_sha256 IS NOT NULL AND length(content_sha256) = 64 "
+            "AND content_sha256 = lower(content_sha256) AND content_bytes BETWEEN 1 AND 1048576 "
+            "AND artifact_id IS NOT NULL)"
+        ),
+        name="ck_eval_reference_revision_content",
+    ),
+)
+Index("ix_eval_reference_revision_input_sample", evaluation_reference_revisions.c.input_revision_id, evaluation_reference_revisions.c.sample_id, evaluation_reference_revisions.c.revision)
+
+evaluation_reference_decisions = Table(
+    "evaluation_reference_decisions",
+    metadata,
+    Column("id", String(64), primary_key=True),
+    Column("project_id", String(64), nullable=False),
+    Column("reference_revision_id", String(64), nullable=False),
+    Column("content_sha256", String(64), nullable=False),
+    Column("decision", String(16), nullable=False),
+    Column("actor_id", String(64), nullable=False),
+    Column("reason", String(1000), nullable=False),
+    Column("operation_id", String(36), nullable=False),
+    Column("receipt_sha256", String(64), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    ForeignKeyConstraint(
+        ["reference_revision_id", "project_id", "content_sha256"],
+        ["evaluation_reference_revisions.id", "evaluation_reference_revisions.project_id", "evaluation_reference_revisions.content_sha256"],
+        name="fk_eval_reference_decision_revision_hash",
+    ),
+    UniqueConstraint("operation_id", name="uq_eval_reference_decision_operation"),
+    CheckConstraint("decision IN ('approved','rejected','revoked')", name="ck_eval_reference_decision_kind"),
+    CheckConstraint("length(content_sha256) = 64 AND content_sha256 = lower(content_sha256)", name="ck_eval_reference_decision_content_hash"),
+    CheckConstraint("length(receipt_sha256) = 64 AND receipt_sha256 = lower(receipt_sha256)", name="ck_eval_reference_decision_receipt_hash"),
+)
+Index("ix_eval_reference_decision_revision_time", evaluation_reference_decisions.c.reference_revision_id, evaluation_reference_decisions.c.created_at)
+
+evaluation_reference_sets = Table(
+    "evaluation_reference_sets",
+    metadata,
+    Column("id", String(64), primary_key=True),
+    Column("project_id", String(64), nullable=False),
+    Column("input_revision_id", String(64), nullable=False),
+    Column("revision", Integer, nullable=False),
+    Column("reference_set_hash", String(64), nullable=False),
+    Column("item_count", Integer, nullable=False),
+    Column("created_by", String(64), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    ForeignKeyConstraint(["input_revision_id", "project_id"], ["evaluation_input_revisions.id", "evaluation_input_revisions.project_id"], name="fk_eval_reference_set_input"),
+    UniqueConstraint("input_revision_id", "revision", name="uq_eval_reference_set_revision"),
+    UniqueConstraint("id", "project_id", name="uq_eval_reference_set_project"),
+    UniqueConstraint("id", "project_id", "reference_set_hash", name="uq_eval_reference_set_hash_binding"),
+    CheckConstraint("revision >= 1 AND item_count BETWEEN 1 AND 500", name="ck_eval_reference_set_counts"),
+    CheckConstraint("length(reference_set_hash) = 64 AND reference_set_hash = lower(reference_set_hash)", name="ck_eval_reference_set_hash"),
+)
+
+evaluation_reference_set_items = Table(
+    "evaluation_reference_set_items",
+    metadata,
+    Column("reference_set_id", String(64), primary_key=True),
+    Column("project_id", String(64), nullable=False),
+    Column("sample_id", String(80), primary_key=True),
+    Column("status", String(16), nullable=False),
+    Column("reference_revision_id", String(64), nullable=True),
+    Column("content_sha256", String(64), nullable=True),
+    ForeignKeyConstraint(["reference_set_id", "project_id"], ["evaluation_reference_sets.id", "evaluation_reference_sets.project_id"], name="fk_eval_reference_set_item_set"),
+    ForeignKeyConstraint(
+        ["reference_revision_id", "project_id", "content_sha256"],
+        ["evaluation_reference_revisions.id", "evaluation_reference_revisions.project_id", "evaluation_reference_revisions.content_sha256"],
+        name="fk_eval_reference_set_item_revision",
+    ),
+    CheckConstraint("status IN ('not_provided','candidate','approved','rejected')", name="ck_eval_reference_set_item_status"),
+    CheckConstraint(
+        "(status = 'not_provided' AND reference_revision_id IS NULL AND content_sha256 IS NULL) OR (status <> 'not_provided' AND reference_revision_id IS NOT NULL AND content_sha256 IS NOT NULL)", name="ck_eval_reference_set_item_binding"
+    ),
+)

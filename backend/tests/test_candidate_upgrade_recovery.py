@@ -59,6 +59,7 @@ REVISIONS = (
     "eval_0031",
     "eval_0032",
     "eval_0033",
+    "eval_0034",
 )
 ADDITIONS = (
     {"evaluation_review_tasks", "evaluation_review_task_assignments", "evaluation_review_task_decisions", "evaluation_review_task_resolutions", "evaluation_review_task_audit"},
@@ -85,6 +86,7 @@ ADDITIONS = (
     set(),
     {"material_candidate_revisions", "material_quality_reports", "material_candidate_content_receipts"},
     {"material_candidate_operations"},
+    {"evaluation_input_revisions", "evaluation_reference_revisions", "evaluation_reference_decisions", "evaluation_reference_sets", "evaluation_reference_set_items"},
 )
 PASSWORD = "SYNTHETIC_RECOVERY_PASSWORD_ONLY"
 
