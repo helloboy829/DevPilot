@@ -125,6 +125,14 @@ async def list_input_revisions(project_id: str, dataset_id: str, request: Reques
     return JSONResponse({"input_revisions": _safe_dict(revisions)}, headers=_headers())
 
 
+@router.get("/{project_id}/input-revisions/{input_revision_id}/samples")
+@require_permission("evaluation_projects", "read")
+async def list_input_snapshot_samples(project_id: str, input_revision_id: str, request: Request):
+    owner, repo = await _context(request)
+    sample_ids = await _resolve(repo.list_input_snapshot_sample_ids(owner, project_id, input_revision_id))
+    return JSONResponse({"sample_ids": list(sample_ids)}, headers=_headers())
+
+
 @router.get("/{project_id}/reference-revisions")
 @require_permission("evaluation_projects", "read")
 async def list_reference_revisions(project_id: str, request: Request, input_revision_id: str | None = Query(default=None, max_length=64)):

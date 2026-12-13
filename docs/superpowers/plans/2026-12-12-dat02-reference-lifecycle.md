@@ -334,7 +334,7 @@
 
 - [ ] **Step 1: Add failing unit/DOM/browser tests.**
 
-  Frontend unit tests now cover v1/v2 status choices, v2 plan binding, canonical input-snapshot hashing and exact-ID pending-operation journal behavior. Plan-panel DOM covers explicit input snapshot creation, no reference text in snapshot request, and binding the returned input revision/hash into a new plan. Revoked historical bindings, no body in ordinary result projections, stale selection reset and reference-write exact-ID reconciliation still need component/browser-level regression coverage.
+  Frontend unit tests now cover v1/v2 status choices, v2 plan binding, canonical input-snapshot hashing and exact-ID pending-operation journal behavior. Plan-panel DOM tests cover explicit input snapshot creation and plan binding, candidate creation, metadata-only ordinary rendering, explicit audited reveal/close, approval, reference-set freezing and current-status revocation gating. Revoked historical results/body concealment is exercised in existing result projections. Component/browser coverage for reference-operation unknown-write reconciliation and replacement candidate flows remains open.
 
 - [ ] **Step 2: Run frontend focused tests to verify failures.**
 
@@ -346,7 +346,7 @@
 
 - [ ] **Step 3: Implement the minimal typed DTO and UI changes.**
 
-  Typed v2 plan/result metadata and input snapshot/reference-set selection are implemented; old `provided/absent` status options remain distinct for v1. The plan UI can bind a reference set and require current approvals, and the results UI projects status and snapshot metadata without loading body text. Candidate authoring, approval/rejection/revocation controls and explicit audited reveal UI are not yet implemented; stale-plan/result browser regressions remain open. Use page memory only for explicitly authorized reveal content and clear on close/unmount.
+  Typed v2 plan/result metadata and input snapshot/reference-set selection are implemented; old `provided/absent` status options remain distinct for v1. The plan UI can bind a reference set and require current approvals, and the results UI projects status and snapshot metadata without loading body text. Immutable-snapshot sample-ID listing, candidate creation/replacement APIs, approval/rejection/revocation controls, reference-set freezing, and explicit audited reveal/close UI are implemented. Bodies are omitted from metadata reads, cleared from the editor after confirmed writes, never journaled, and shown only after an explicit audited request; changing project/dataset/input revision clears page reveal state. Unknown reference-write reconciliation has exact-ID UI and generic account-keyed journaling, but needs a failure/reload DOM regression; replacement flow also needs a focused DOM regression. Browser coverage for stale/revoked plan selection remains open. Use page memory only for explicitly authorized reveal content and clear on close/unmount.
 
 - [ ] **Step 4: Run unit, check, format, and browser tests; commit.**
 

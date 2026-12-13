@@ -12,6 +12,7 @@ from sqlalchemy import insert, select
 from sqlalchemy.exc import IntegrityError
 
 from app.evaluation import tables as t
+from app.evaluation.datasets import QASample
 from app.evaluation.material_candidate_store import (
     CandidateArtifactBinding,
     CandidateArtifactStoreError,
@@ -27,6 +28,7 @@ from app.evaluation.references import (
     ReferenceSetItem,
     ReferenceSourceDTO,
     ReferenceStatus,
+    input_snapshot_hash,
     operation_receipt_hash,
     operation_request_hash,
     reference_revision_hash,
@@ -380,6 +382,47 @@ class ReferenceRepository:
             created_at=_parse_time(revision["created_at"]),
             decision_revision=decision_revision,
         )
+
+    async def list_input_snapshot_sample_ids(self, owner: str, project_id: str, input_revision_id: str) -> tuple[str, ...]:
+        """Return only sample IDs from an integrity-checked immutable input snapshot."""
+        async with self.sf() as session:
+            await self._project(session, owner, project_id)
+            revision = (
+                (
+                    await session.execute(
+                        select(t.evaluation_input_revisions).where(
+                            t.evaluation_input_revisions.c.id == input_revision_id,
+                            t.evaluation_input_revisions.c.project_id == project_id,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if revision is None:
+                raise NotFound
+            rows = (
+                (
+                    await session.execute(
+                        select(t.evaluation_input_revision_samples)
+                        .where(
+                            t.evaluation_input_revision_samples.c.input_revision_id == input_revision_id,
+                            t.evaluation_input_revision_samples.c.project_id == project_id,
+                        )
+                        .order_by(t.evaluation_input_revision_samples.c.sample_id)
+                        .limit(501)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            try:
+                samples = [QASample.model_validate({key: row[key] for key in ("sample_id", "input", "source_ref", "slice_tag")}) for row in rows]
+            except (TypeError, ValueError):
+                raise Conflict from None
+            if len(samples) != revision["sample_count"] or not samples or input_snapshot_hash(samples) != revision["input_hash"]:
+                raise Conflict
+            return tuple(sample.sample_id for sample in samples)
 
     async def list_reference_metadata(self, owner: str, project_id: str, input_revision_id: str | None = None) -> list[ReferenceMetadataDTO]:
         async with self.sf() as session:

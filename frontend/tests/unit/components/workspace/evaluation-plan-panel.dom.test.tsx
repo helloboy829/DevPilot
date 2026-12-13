@@ -14,6 +14,9 @@ const state = rs.hoisted(() => ({
   api: rs.fn(),
   snapshotPayload: null as Record<string, unknown> | null,
   snapshot: null as Record<string, unknown> | null,
+  referencePayload: null as Record<string, unknown> | null,
+  reference: null as Record<string, unknown> | null,
+  referenceSet: null as Record<string, unknown> | null,
 }));
 rs.mock("@/core/evaluation/api", () => ({ evaluationApi: state.api }));
 rs.mock("@/core/auth/AuthProvider", () => ({
@@ -68,6 +71,12 @@ beforeEach(() => {
   state.api.mockReset();
   state.snapshotPayload = null;
   state.snapshot = null;
+  state.referencePayload = null;
+  state.reference = null;
+  state.referenceSet = null;
+  window.localStorage.removeItem(
+    "devpilot.dat02.reference.pending.v1:account-1",
+  );
   window.localStorage.removeItem(
     "devpilot.dat02.input-snapshot.pending.v1:account-1",
   );
@@ -130,8 +139,148 @@ beforeEach(() => {
         }
         return { input_revisions: state.snapshot ? [state.snapshot] : [] };
       }
+      if (
+        route.endsWith("/input-revisions/input-r1/reference-sets") &&
+        payload
+      ) {
+        state.referenceSet = {
+          id: "refs-r1",
+          project_id: "p1",
+          input_revision_id: "input-r1",
+          revision: 1,
+          operation_id: payload.operation_id,
+          reference_set_hash: "f".repeat(64),
+          item_count: 2,
+          items: [
+            {
+              sample_id: "q1",
+              status: "approved",
+              reference_revision_id: "ref-r1",
+              content_sha256: "d".repeat(64),
+            },
+            {
+              sample_id: "q2",
+              status: "approved",
+              reference_revision_id: "ref-r2",
+              content_sha256: "a".repeat(64),
+            },
+          ],
+          created_by: "account-1",
+          created_at: "2026-12-14T00:00:00Z",
+        };
+        return {
+          reference_set: state.referenceSet,
+          operation: {
+            operation_id: payload.operation_id,
+            operation_kind: "reference_set_create",
+            outcome: "committed",
+          },
+        };
+      }
       if (route.endsWith("/input-revisions/input-r1/reference-sets"))
-        return { reference_sets: [] };
+        return {
+          reference_sets: state.referenceSet ? [state.referenceSet] : [],
+        };
+      if (route.endsWith("/input-revisions/input-r1/samples"))
+        return { sample_ids: ["q1", "q2"] };
+      if (route.includes("/reference-revisions?input_revision_id=input-r1"))
+        return {
+          references: [
+            ...(state.reference ? [state.reference] : []),
+            {
+              id: "ref-r2",
+              project_id: "p1",
+              input_revision_id: "input-r1",
+              sample_id: "q2",
+              revision: 1,
+              status: "approved",
+              content_sha256: "a".repeat(64),
+              content_bytes: 12,
+              source_sha256: "b".repeat(64),
+              created_by: "account-1",
+              created_at: "2026-12-14T00:00:00Z",
+              decision_revision: 1,
+            },
+          ],
+        };
+      if (route.endsWith("/ref-r1/decisions") && payload && state.reference) {
+        state.reference = {
+          ...state.reference,
+          status: payload.decision,
+          decision_revision: Number(state.reference.decision_revision) + 1,
+        };
+        return {
+          decision: {},
+          reference: state.reference,
+          operation: {
+            operation_id: payload.operation_id,
+            operation_kind: "decision",
+            outcome: "committed",
+          },
+        };
+      }
+      if (route.endsWith("/reference-sets") && payload) {
+        state.referenceSet = {
+          id: "refs-r1",
+          project_id: "p1",
+          input_revision_id: String(payload.input_revision_id),
+          revision: 1,
+          operation_id: String(payload.operation_id),
+          reference_set_hash: "f".repeat(64),
+          item_count: 2,
+          items: [
+            {
+              sample_id: "q1",
+              status: "approved",
+              reference_revision_id: "ref-r1",
+              content_sha256: "d".repeat(64),
+            },
+            {
+              sample_id: "q2",
+              status: "approved",
+              reference_revision_id: "ref-r2",
+              content_sha256: "a".repeat(64),
+            },
+          ],
+          created_by: "account-1",
+          created_at: "2026-12-14T00:00:00Z",
+        };
+        return {
+          reference_set: state.referenceSet,
+          operation: {
+            operation_id: payload.operation_id,
+            operation_kind: "reference_set_create",
+            outcome: "committed",
+          },
+        };
+      }
+      if (route.endsWith("/reference-revisions") && payload) {
+        state.referencePayload = payload;
+        state.reference = {
+          id: "ref-r1",
+          project_id: "p1",
+          input_revision_id: "input-r1",
+          sample_id: payload.sample_id,
+          revision: 1,
+          status: "candidate",
+          content_sha256: "d".repeat(64),
+          content_bytes: 45,
+          source_sha256: "e".repeat(64),
+          created_by: "account-1",
+          created_at: "2026-12-14T00:00:00Z",
+          decision_revision: 0,
+        };
+        return {
+          reference: state.reference,
+          operation: {
+            operation_id: payload.operation_id,
+            operation_kind: "candidate_create",
+            outcome: "committed",
+          },
+        };
+      }
+      if (route.endsWith("/ref-r1/reveal"))
+        return { reference_revision_id: "ref-r1", body: "PRIVATE_ANSWER_BODY" };
       if (route.endsWith("/request-versions"))
         return { request_versions: [request] };
       if (route.endsWith("/plans"))
@@ -215,6 +364,86 @@ it("explicitly freezes a v2 input snapshot and binds the original hash to the pl
     input_revision_id: "input-r1",
     input_hash: state.snapshotPayload!.input_hash,
   });
+});
+
+it("creates a reference candidate explicitly and reveals its body only after audited action", async () => {
+  render(<EvaluationPlanPanel projectId="p1" zh={false} />);
+  await ready();
+  fireEvent.change(
+    screen.getByRole("combobox", { name: "QA dataset version" }),
+    {
+      target: { value: "d2" },
+    },
+  );
+  await waitFor(() =>
+    expect(state.api).toHaveBeenCalledWith(
+      expect.stringContaining("/datasets/d2/input-revisions"),
+      undefined,
+      "GET",
+      65536,
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Create snapshot" }));
+  await screen.findByRole("heading", { name: "Reference lifecycle" });
+  fireEvent.change(screen.getByLabelText("Candidate reference answer"), {
+    target: { value: "PRIVATE_ANSWER_BODY" },
+  });
+  expect(
+    state.api.mock.calls.some(([route]) => String(route).endsWith("/reveal")),
+  ).toBe(false);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Create candidate revision" }),
+  );
+  await screen.findByText(/q1 · r1 · candidate/);
+  expect(state.referencePayload).toMatchObject({
+    input_revision_id: "input-r1",
+    sample_id: "q1",
+    content: { plain_text: "PRIVATE_ANSWER_BODY" },
+    source: { attested: true },
+  });
+  expect(screen.queryByText("PRIVATE_ANSWER_BODY")).toBeNull();
+  expect(
+    window.localStorage.getItem(
+      "devpilot.dat02.reference.pending.v1:account-1",
+    ),
+  ).toBeNull();
+  fireEvent.click(
+    screen.getAllByRole("button", { name: "Audited reveal" })[0]!,
+  );
+  expect(await screen.findByText("PRIVATE_ANSWER_BODY")).toBeTruthy();
+  expect(
+    state.api.mock.calls.some(
+      ([route, payload]) =>
+        String(route).endsWith("/ref-r1/reveal") &&
+        payload?.purpose === "reference_review",
+    ),
+  ).toBe(true);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Close revealed answer" }),
+  );
+  expect(screen.queryByText("PRIVATE_ANSWER_BODY")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Decision reason"), {
+    target: { value: "Synthetic independent review" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+  await screen.findByText(/q1 · r1 · approved/);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Freeze reference-set snapshot" }),
+  );
+  await screen.findByRole("option", { name: /f{12}/ });
+  fireEvent.change(screen.getByLabelText("Reference-set snapshot (optional)"), {
+    target: { value: "refs-r1" },
+  });
+  fireEvent.click(
+    screen.getByRole("checkbox", {
+      name: "Require current approved references",
+    }),
+  );
+  fireEvent.click(screen.getAllByRole("button", { name: "Revoke" })[0]!);
+  await screen.findByText(/q1 · r1 · revoked/);
+  expect(screen.getByRole("alert").textContent).toMatch(
+    /no longer has current approved references/,
+  );
 });
 
 it("performs no implicit reads, key requests, model calls or writes", () => {

@@ -2,6 +2,11 @@ import { expect, it } from "@rstest/core";
 
 import { buildPlanPayload, initialPlanForm } from "@/core/evaluation/plan-form";
 import type { PlanSnapshotBinding } from "@/core/evaluation/plan-types";
+import {
+  clearPendingReferenceOperation,
+  persistPendingReferenceOperation,
+  readPendingReferenceOperation,
+} from "@/core/evaluation/reference-pending";
 import { referenceStatusOptions } from "@/core/evaluation/reference-status";
 import { inputSnapshotHash } from "@/core/evaluation/references-api";
 import {
@@ -135,4 +140,34 @@ it("journals only an exact operation ID and refuses overwrite/replay", () => {
   expect(readPendingInputSnapshotOperation("account/1", storage)).toBe(first);
   clearPendingInputSnapshotOperation("account/1", first, storage);
   expect(readPendingInputSnapshotOperation("account/1", storage)).toBe(null);
+});
+
+it("journals reference writes by exact ID and kind without permitting replacement", () => {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (id: string) => values.get(id) ?? null,
+    setItem: (id: string, value: string) => values.set(id, value),
+    removeItem: (id: string) => values.delete(id),
+  };
+  const first = {
+    operation_id: "00000000-0000-4000-8000-000000000003",
+    operation_kind: "candidate_create",
+  };
+  persistPendingReferenceOperation("account/1", first, storage);
+  expect(readPendingReferenceOperation("account/1", storage)).toEqual(first);
+  expect(() =>
+    persistPendingReferenceOperation(
+      "account/1",
+      { ...first, operation_id: "00000000-0000-4000-8000-000000000004" },
+      storage,
+    ),
+  ).toThrow();
+  clearPendingReferenceOperation(
+    "account/1",
+    { ...first, operation_kind: "decision" },
+    storage,
+  );
+  expect(readPendingReferenceOperation("account/1", storage)).toEqual(first);
+  clearPendingReferenceOperation("account/1", first, storage);
+  expect(readPendingReferenceOperation("account/1", storage)).toBe(null);
 });

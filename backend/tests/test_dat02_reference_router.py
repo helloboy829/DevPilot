@@ -97,6 +97,15 @@ async def test_input_snapshot_api_freezes_and_reconciles_original_operation(api)
     assert receipt.status_code == 200 and receipt.json()["operation"]["resource_id"] == created.json()["input_revision"]["id"]
 
 
+@pytest.mark.asyncio
+async def test_input_snapshot_sample_index_exposes_only_ids_for_reference_authoring(api):
+    client, _app, _owner, _project, input_revision, base = api
+    response = await client.get(f"{base}/input-revisions/{input_revision['id']}/samples")
+    assert response.status_code == 200
+    assert response.json() == {"sample_ids": ["q1"]}
+    assert "Question" not in response.text and "expected" not in response.text
+
+
 def candidate_payload(input_revision_id: str, op_id: str | None = None, text: str = "SYNTHETIC_PRIVATE_REFERENCE"):
     return {
         "input_revision_id": input_revision_id,

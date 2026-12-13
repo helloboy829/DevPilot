@@ -204,6 +204,17 @@ export async function listReferenceSets(
     131072,
   );
 }
+export async function listInputSnapshotSampleIds(
+  projectId: string,
+  inputRevisionId: string,
+) {
+  return evaluationApi<{ sample_ids: string[] }>(
+    `${base(projectId)}/input-revisions/${encodeURIComponent(inputRevisionId)}/samples`,
+    undefined,
+    "GET",
+    32768,
+  );
+}
 export async function listReferenceMetadata(
   projectId: string,
   inputRevisionId: string,
@@ -237,6 +248,41 @@ export function createReferenceCandidate(
   }>(`${base(projectId)}/reference-revisions`, payload, "POST", 32768, {
     preserveHttpStatus: true,
   });
+}
+export function replaceReferenceCandidate(
+  projectId: string,
+  revisionId: string,
+  expectedPreviousRevision: number,
+  operationId: string,
+  content: { plain_text: string },
+  source: {
+    label: string;
+    reference: string;
+    authorization_basis: string;
+    attested: true;
+  },
+) {
+  if (
+    !UUID.test(operationId) ||
+    !Number.isSafeInteger(expectedPreviousRevision) ||
+    expectedPreviousRevision < 1
+  )
+    throw new Error("Invalid reference replacement operation");
+  return evaluationApi<{
+    reference: ReferenceMetadata;
+    operation: ReferenceOperation;
+  }>(
+    `${base(projectId)}/reference-revisions/${encodeURIComponent(revisionId)}/revisions`,
+    {
+      expected_previous_revision: expectedPreviousRevision,
+      operation_id: operationId,
+      content,
+      source,
+    },
+    "POST",
+    32768,
+    { preserveHttpStatus: true },
+  );
 }
 export function decideReference(
   projectId: string,

@@ -16,12 +16,26 @@ import {
 } from "@/core/evaluation/plan-form";
 import type { FrozenPlan, PlanCreate } from "@/core/evaluation/plan-types";
 import {
+  clearPendingReferenceOperation,
+  persistPendingReferenceOperation,
+  readPendingReferenceOperation,
+  type PendingReferenceOperation,
+} from "@/core/evaluation/reference-pending";
+import {
+  createReferenceCandidate,
+  createReferenceSet,
+  decideReference,
   freezeInputSnapshot,
   getReferenceOperation,
   inputSnapshotHash,
+  listInputSnapshotSampleIds,
   listInputSnapshots,
+  listReferenceMetadata,
   listReferenceSets,
+  replaceReferenceCandidate,
+  revealReferenceBody,
   type InputSnapshot,
+  type ReferenceMetadata,
   type ReferenceSet,
 } from "@/core/evaluation/references-api";
 import type { RequestVersionMetadata } from "@/core/evaluation/request-version-types";
@@ -52,7 +66,26 @@ export function EvaluationPlanPanel({
   const [inputSnapshots, setInputSnapshots] = useState<InputSnapshot[]>([]);
   const [inputRevisionId, setInputRevisionId] = useState("");
   const [referenceSets, setReferenceSets] = useState<ReferenceSet[]>([]);
+  const [referenceMetadata, setReferenceMetadata] = useState<
+    ReferenceMetadata[]
+  >([]);
+  const [inputSampleIds, setInputSampleIds] = useState<string[]>([]);
   const [referenceSetId, setReferenceSetId] = useState("");
+  const [referenceSampleId, setReferenceSampleId] = useState("");
+  const [referenceText, setReferenceText] = useState("");
+  const [referenceSourceLabel, setReferenceSourceLabel] =
+    useState("Human supplied");
+  const [referenceSourceRef, setReferenceSourceRef] = useState("user:provided");
+  const [referenceAuthorization, setReferenceAuthorization] = useState(
+    "Owned synthetic/reference source",
+  );
+  const [decisionReason, setDecisionReason] = useState("");
+  const [revealedReference, setRevealedReference] = useState<{
+    id: string;
+    body: string;
+  } | null>(null);
+  const [pendingReferenceOperation, setPendingReferenceOperation] =
+    useState<PendingReferenceOperation | null>(null);
   const [referenceRequired, setReferenceRequired] = useState(false);
   const [pendingSnapshotOperationId, setPendingSnapshotOperationId] = useState<
     string | null
@@ -78,6 +111,17 @@ export function EvaluationPlanPanel({
     (row) => row.id === inputRevisionId,
   );
   const referenceSet = referenceSets.find((row) => row.id === referenceSetId);
+  const referenceSetCurrentlyApproved = Boolean(
+    referenceSet?.items.length &&
+    referenceSet.items.every((item) => {
+      if (item.status !== "approved" || !item.reference_revision_id)
+        return false;
+      return (
+        referenceMetadata.find((row) => row.id === item.reference_revision_id)
+          ?.status === "approved"
+      );
+    }),
+  );
   const dataset =
     selectedDataset && inputRevision
       ? {
@@ -122,6 +166,16 @@ export function EvaluationPlanPanel({
     const lifecycle = epoch;
     if (user?.id) {
       try {
+        const pendingReference = readPendingReferenceOperation(user.id);
+        if (pendingReference) {
+          setPendingReferenceOperation(pendingReference);
+          setWriteBlocked(true);
+          setNotice(
+            zh
+              ? "发现未对账的参考答案操作；不会自动重试。"
+              : "An unresolved reference operation was restored; no automatic retry will occur.",
+          );
+        }
         const pendingId = readPendingInputSnapshotOperation(user.id);
         if (pendingId) {
           setPendingSnapshotOperationId(pendingId);
@@ -142,6 +196,7 @@ export function EvaluationPlanPanel({
     }
     return () => {
       lifecycle.current++;
+      setRevealedReference(null);
     };
   }, [user?.id, zh]);
 
@@ -185,7 +240,11 @@ export function EvaluationPlanPanel({
     setInputSnapshots([]);
     setInputRevisionId("");
     setReferenceSets([]);
+    setReferenceMetadata([]);
+    setInputSampleIds([]);
     setReferenceSetId("");
+    setReferenceSampleId("");
+    setRevealedReference(null);
     setReferenceRequired(false);
     setVersions([]);
     setPlans([]);
@@ -232,7 +291,11 @@ export function EvaluationPlanPanel({
     setInputSnapshots([]);
     setInputRevisionId("");
     setReferenceSets([]);
+    setReferenceMetadata([]);
+    setInputSampleIds([]);
     setReferenceSetId("");
+    setReferenceSampleId("");
+    setRevealedReference(null);
     setReferenceRequired(false);
     if (!datasetKey) return;
     const result = await listInputSnapshots(projectId, datasetKey);
@@ -243,14 +306,213 @@ export function EvaluationPlanPanel({
   async function chooseInputRevision(id: string) {
     setInputRevisionId(id);
     setReferenceSets([]);
+    setReferenceMetadata([]);
+    setInputSampleIds([]);
     setReferenceSetId("");
+    setReferenceSampleId("");
+    setRevealedReference(null);
     setReferenceRequired(false);
     revoke();
     if (!id) return;
     void operate(async (token) => {
-      const result = await listReferenceSets(projectId, id);
+      const [sets, metadata, samples] = await Promise.all([
+        listReferenceSets(projectId, id),
+        listReferenceMetadata(projectId, id),
+        listInputSnapshotSampleIds(projectId, id),
+      ]);
       if (token !== epoch.current) return;
-      setReferenceSets(result.reference_sets);
+      setReferenceSets(sets.reference_sets);
+      setReferenceMetadata(metadata.references);
+      setInputSampleIds(samples.sample_ids);
+      setReferenceSampleId(samples.sample_ids[0] ?? "");
+    });
+  }
+
+  async function refreshReferenceData(token: number) {
+    if (!inputRevisionId) return;
+    const [sets, metadata] = await Promise.all([
+      listReferenceSets(projectId, inputRevisionId),
+      listReferenceMetadata(projectId, inputRevisionId),
+    ]);
+    if (token !== epoch.current) return;
+    setReferenceSets(sets.reference_sets);
+    setReferenceMetadata(metadata.references);
+  }
+
+  async function submitReferenceWrite(
+    operationKind: PendingReferenceOperation["operation_kind"],
+    write: (operationId: string) => Promise<{
+      operation: {
+        operation_id: string;
+        operation_kind: string;
+        outcome: string;
+      };
+    }>,
+    token: number,
+  ) {
+    if (
+      !user?.id ||
+      pendingReferenceOperation ||
+      pendingSnapshotOperationId ||
+      writeBlocked
+    )
+      throw new Error("Another write is unresolved");
+    const operation = {
+      operation_id: crypto.randomUUID(),
+      operation_kind: operationKind,
+    };
+    persistPendingReferenceOperation(user.id, operation);
+    setPendingReferenceOperation(operation);
+    const result = await write(operation.operation_id);
+    if (
+      result.operation.operation_id !== operation.operation_id ||
+      result.operation.operation_kind !== operation.operation_kind ||
+      result.operation.outcome !== "committed"
+    )
+      throw new Error("Reference operation receipt mismatch");
+    clearPendingReferenceOperation(user.id, operation);
+    if (token !== epoch.current) return;
+    setPendingReferenceOperation(null);
+    setWriteBlocked(false);
+    await refreshReferenceData(token);
+  }
+
+  async function reconcileReferenceOperation() {
+    if (!user?.id || !pendingReferenceOperation) return;
+    void operate(async (token) => {
+      const result = await getReferenceOperation(
+        projectId,
+        pendingReferenceOperation.operation_id,
+      );
+      if (token !== epoch.current) return;
+      if (
+        result.status !== "committed" ||
+        result.operation?.operation_id !==
+          pendingReferenceOperation.operation_id ||
+        result.operation.operation_kind !==
+          pendingReferenceOperation.operation_kind
+      ) {
+        setWriteBlocked(true);
+        setNotice(
+          zh
+            ? "原参考答案操作仍未确认；不得重发或换新 ID。"
+            : "The original reference operation is not confirmed; do not resend or replace its ID.",
+        );
+        return;
+      }
+      clearPendingReferenceOperation(user.id, pendingReferenceOperation);
+      setPendingReferenceOperation(null);
+      await refreshReferenceData(token);
+      setWriteBlocked(false);
+      setNotice(
+        zh
+          ? "原操作已确认提交，未重发写入。"
+          : "The original operation is confirmed committed; nothing was resent.",
+      );
+    });
+  }
+
+  function submitCandidate() {
+    if (!inputRevision) return;
+    void operate(async (token) => {
+      await submitReferenceWrite(
+        "candidate_create",
+        (operationId) =>
+          createReferenceCandidate(projectId, {
+            input_revision_id: inputRevision.id,
+            sample_id: referenceSampleId,
+            operation_id: operationId,
+            content: { plain_text: referenceText },
+            source: {
+              label: referenceSourceLabel,
+              reference: referenceSourceRef,
+              authorization_basis: referenceAuthorization,
+              attested: true,
+            },
+          }),
+        token,
+      );
+      setReferenceText("");
+    }, true);
+  }
+
+  function replaceCandidate(reference: ReferenceMetadata) {
+    if (!referenceText.trim()) return;
+    void operate(async (token) => {
+      await submitReferenceWrite(
+        "candidate_replace",
+        (operationId) =>
+          replaceReferenceCandidate(
+            projectId,
+            reference.id,
+            reference.revision,
+            operationId,
+            { plain_text: referenceText },
+            {
+              label: referenceSourceLabel,
+              reference: referenceSourceRef,
+              authorization_basis: referenceAuthorization,
+              attested: true,
+            },
+          ),
+        token,
+      );
+      setReferenceText("");
+      setRevealedReference(null);
+    }, true);
+  }
+
+  function submitDecision(
+    reference: ReferenceMetadata,
+    decision: "approved" | "rejected" | "revoked",
+  ) {
+    void operate(
+      async (token) =>
+        submitReferenceWrite(
+          "decision",
+          (operationId) =>
+            decideReference(projectId, reference.id, {
+              expected_revision: reference.decision_revision,
+              decision,
+              reason: decisionReason,
+              operation_id: operationId,
+            }),
+          token,
+        ),
+      true,
+    );
+  }
+
+  function submitReferenceSet() {
+    if (!inputRevision) return;
+    void operate(
+      async (token) =>
+        submitReferenceWrite(
+          "reference_set_create",
+          (operationId) =>
+            createReferenceSet(
+              projectId,
+              inputRevision.id,
+              inputSampleIds,
+              operationId,
+            ),
+          token,
+        ),
+      true,
+    );
+  }
+
+  function revealBody(reference: ReferenceMetadata) {
+    if (!user?.id || reference.status === "revoked") return;
+    void operate(async (token) => {
+      const body = await revealReferenceBody(
+        projectId,
+        reference.id,
+        "reference_review",
+        crypto.randomUUID(),
+      );
+      if (token === epoch.current)
+        setRevealedReference({ id: reference.id, body: body.body });
     });
   }
 
@@ -293,7 +555,16 @@ export function EvaluationPlanPanel({
       if (token !== epoch.current) return;
       setInputSnapshots(choices.input_revisions);
       setInputRevisionId(created.input_revision.id);
-      setReferenceSets([]);
+      const [sets, metadata, samples] = await Promise.all([
+        listReferenceSets(projectId, created.input_revision.id),
+        listReferenceMetadata(projectId, created.input_revision.id),
+        listInputSnapshotSampleIds(projectId, created.input_revision.id),
+      ]);
+      if (token !== epoch.current) return;
+      setReferenceSets(sets.reference_sets);
+      setReferenceMetadata(metadata.references);
+      setInputSampleIds(samples.sample_ids);
+      setReferenceSampleId(samples.sample_ids[0] ?? "");
       setReferenceSetId("");
       revoke();
       setNotice(
@@ -501,7 +772,12 @@ export function EvaluationPlanPanel({
                 setDatasetId(nextId);
                 setInputRevisionId("");
                 setReferenceSets([]);
+                setReferenceMetadata([]);
+                setInputSampleIds([]);
                 setReferenceSetId("");
+                setReferenceSampleId("");
+                setReferenceText("");
+                setRevealedReference(null);
                 setReferenceRequired(false);
                 revoke();
                 void operate((token) => loadSnapshotChoices(nextId, token));
@@ -623,9 +899,25 @@ export function EvaluationPlanPanel({
                     <>
                       <p className="text-xs">
                         {referenceSet.items
-                          .map((item) => `${item.sample_id}:${item.status}`)
+                          .map((item) => {
+                            const currentStatus = item.reference_revision_id
+                              ? (referenceMetadata.find(
+                                  (row) =>
+                                    row.id === item.reference_revision_id,
+                                )?.status ?? "unavailable")
+                              : "not_provided";
+                            return `${item.sample_id}:${item.status} → ${currentStatus}`;
+                          })
                           .join(" · ")}
                       </p>
+                      {referenceRequired && !referenceSetCurrentlyApproved && (
+                        <p role="alert" className="text-destructive text-xs">
+                          {t(
+                            "This frozen reference set no longer has current approved references for every case. Create a new approved revision/set before using reference-dependent criteria.",
+                            "此冻结集合并非所有样本都仍有当前批准的参考答案。使用依赖参考答案的标准前，请创建并批准新版本及集合。",
+                          )}
+                        </p>
+                      )}
                       <label className="flex items-start gap-2 text-xs">
                         <input
                           type="checkbox"
@@ -647,6 +939,238 @@ export function EvaluationPlanPanel({
                 </div>
               )}
             </div>
+          )}
+          {inputRevision && (
+            <section
+              aria-label={t("Reference lifecycle", "参考答案生命周期")}
+              className="space-y-3 rounded-lg border p-3"
+            >
+              <h3 className="text-sm font-medium">
+                {t("Reference lifecycle", "参考答案生命周期")}
+              </h3>
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "Metadata is shown without answer text. Candidate creation and every decision are explicit audited writes.",
+                  "仅显示元数据，不展示答案正文。候选答案创建和每次决策均为显式审计写入。",
+                )}
+              </p>
+              {pendingReferenceOperation && (
+                <div
+                  className="flex flex-wrap items-center gap-2"
+                  role="status"
+                >
+                  <span>
+                    {t(
+                      `Unresolved ${pendingReferenceOperation.operation_kind} · ${pendingReferenceOperation.operation_id}`,
+                      `未确认操作 ${pendingReferenceOperation.operation_kind} · ${pendingReferenceOperation.operation_id}`,
+                    )}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void reconcileReferenceOperation()}
+                  >
+                    {t("Reconcile exact ID", "对账原 ID")}
+                  </Button>
+                </div>
+              )}
+              <label className="grid max-w-md gap-1 text-xs">
+                {t("Input case", "输入样本")}
+                <select
+                  className={selectStyle}
+                  value={referenceSampleId}
+                  onChange={(event) => setReferenceSampleId(event.target.value)}
+                >
+                  {inputSampleIds.map((id) => (
+                    <option key={id} value={id}>
+                      {id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="grid max-w-xl gap-1 text-xs">
+                {t("Candidate reference answer", "参考答案候选正文")}
+                <textarea
+                  className="bg-background min-h-20 rounded-md border p-2"
+                  maxLength={100000}
+                  value={referenceText}
+                  onChange={(event) => setReferenceText(event.target.value)}
+                />
+              </label>
+              <div className="grid gap-2 md:grid-cols-3">
+                <label className="grid gap-1 text-xs">
+                  {t("Source label", "来源名称")}
+                  <Input
+                    value={referenceSourceLabel}
+                    maxLength={100}
+                    onChange={(event) =>
+                      setReferenceSourceLabel(event.target.value)
+                    }
+                  />
+                </label>
+                <label className="grid gap-1 text-xs">
+                  {t("Source reference", "来源引用")}
+                  <Input
+                    value={referenceSourceRef}
+                    maxLength={500}
+                    onChange={(event) =>
+                      setReferenceSourceRef(event.target.value)
+                    }
+                  />
+                </label>
+                <label className="grid gap-1 text-xs">
+                  {t("Authorization basis", "授权依据")}
+                  <Input
+                    value={referenceAuthorization}
+                    maxLength={500}
+                    onChange={(event) =>
+                      setReferenceAuthorization(event.target.value)
+                    }
+                  />
+                </label>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={
+                  busy ||
+                  writeBlocked ||
+                  Boolean(pendingReferenceOperation) ||
+                  !referenceSampleId ||
+                  !referenceText.trim() ||
+                  !referenceSourceLabel.trim() ||
+                  !referenceSourceRef.trim() ||
+                  !referenceAuthorization.trim()
+                }
+                onClick={submitCandidate}
+              >
+                {t("Create candidate revision", "创建候选版本")}
+              </Button>
+              {referenceMetadata.map((reference) => (
+                <article
+                  key={reference.id}
+                  className="space-y-2 border-t pt-3"
+                  data-reference-id={reference.id}
+                >
+                  <p className="text-xs break-all">
+                    {reference.sample_id} · r{reference.revision} ·{" "}
+                    {reference.status} · {reference.content_sha256}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {reference.status === "candidate" &&
+                      (["approved", "rejected"] as const).map((decision) => (
+                        <Button
+                          key={decision}
+                          type="button"
+                          variant="outline"
+                          disabled={
+                            busy ||
+                            writeBlocked ||
+                            Boolean(pendingReferenceOperation) ||
+                            !decisionReason.trim()
+                          }
+                          onClick={() => submitDecision(reference, decision)}
+                        >
+                          {decision === "approved"
+                            ? t("Approve", "批准")
+                            : t("Reject", "拒绝")}
+                        </Button>
+                      ))}
+                    {reference.revision ===
+                      Math.max(
+                        ...referenceMetadata
+                          .filter(
+                            (row) => row.sample_id === reference.sample_id,
+                          )
+                          .map((row) => row.revision),
+                      ) && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={
+                          busy ||
+                          writeBlocked ||
+                          Boolean(pendingReferenceOperation) ||
+                          !referenceText.trim() ||
+                          !referenceSourceLabel.trim() ||
+                          !referenceSourceRef.trim() ||
+                          !referenceAuthorization.trim()
+                        }
+                        onClick={() => replaceCandidate(reference)}
+                      >
+                        {t("Create replacement candidate", "创建替代候选版本")}
+                      </Button>
+                    )}
+                    {reference.status === "approved" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={
+                          busy ||
+                          writeBlocked ||
+                          Boolean(pendingReferenceOperation) ||
+                          !decisionReason.trim()
+                        }
+                        onClick={() => submitDecision(reference, "revoked")}
+                      >
+                        {t("Revoke", "撤销")}
+                      </Button>
+                    )}
+                    {reference.status !== "revoked" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => revealBody(reference)}
+                      >
+                        {t("Audited reveal", "审计查看正文")}
+                      </Button>
+                    )}
+                  </div>
+                  {revealedReference?.id === reference.id && (
+                    <div className="space-y-2 rounded border p-2">
+                      <p className="text-sm break-words whitespace-pre-wrap">
+                        {revealedReference.body}
+                      </p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setRevealedReference(null)}
+                      >
+                        {t("Close revealed answer", "关闭已查看答案")}
+                      </Button>
+                    </div>
+                  )}
+                </article>
+              ))}
+              {referenceMetadata.some(
+                (reference) => reference.status === "candidate",
+              ) && (
+                <label className="grid max-w-xl gap-1 text-xs">
+                  {t("Decision reason", "决策理由")}
+                  <textarea
+                    className="bg-background min-h-16 rounded-md border p-2"
+                    maxLength={1000}
+                    value={decisionReason}
+                    onChange={(event) => setDecisionReason(event.target.value)}
+                  />
+                </label>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                disabled={
+                  busy ||
+                  writeBlocked ||
+                  Boolean(pendingReferenceOperation) ||
+                  inputSampleIds.length < 1
+                }
+                onClick={submitReferenceSet}
+              >
+                {t("Freeze reference-set snapshot", "冻结参考答案集合快照")}
+              </Button>
+            </section>
           )}
           <label className="block space-y-1 text-sm">
             <span>{t("Plan version label", "计划版本名称")}</span>
@@ -905,7 +1429,13 @@ export function EvaluationPlanPanel({
           </span>
         </label>
         <Button
-          disabled={busy || !preview || !confirmed || writeBlocked}
+          disabled={
+            busy ||
+            !preview ||
+            !confirmed ||
+            writeBlocked ||
+            (referenceRequired && !referenceSetCurrentlyApproved)
+          }
           onClick={() => {
             if (!confirmed || writeBlocked || !preview) return;
             const payload = buildPlanPayload(
