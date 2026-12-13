@@ -475,6 +475,11 @@ export function EvaluationPlanPanel({
     reference: ReferenceMetadata,
     decision: "approved" | "rejected" | "revoked",
   ) {
+    if (decision === "revoked") {
+      setRevealedReference((current) =>
+        current?.id === reference.id ? null : current,
+      );
+    }
     void operate(
       async (token) =>
         submitReferenceWrite(

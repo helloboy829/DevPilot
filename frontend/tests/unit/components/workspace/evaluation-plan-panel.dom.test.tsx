@@ -483,6 +483,7 @@ it("creates a reference candidate explicitly and reveals its body only after aud
     }),
   );
   fireEvent.click(screen.getAllByRole("button", { name: "Revoke" })[0]!);
+  expect(screen.queryByText("PRIVATE_ANSWER_BODY")).toBeNull();
   await screen.findByText(/q1 · r2 · revoked/);
   await waitFor(() =>
     expect(screen.queryByText("PRIVATE_ANSWER_BODY")).toBeNull(),
