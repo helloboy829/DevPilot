@@ -18,6 +18,7 @@ import {
   WorkspaceHeader,
 } from "@/components/workspace/workspace-container";
 import { useAuth } from "@/core/auth/AuthProvider";
+import { referenceStatusOptions } from "@/core/evaluation/reference-status";
 import type {
   ProjectList,
   ResultCase,
@@ -383,6 +384,32 @@ function EvaluationResultsWorkspaceContent() {
                       .join(" · ") || "—"}
                   </dd>
                 </div>
+                {run.scope === "effectiveness_run_summary.v2" && (
+                  <div className="col-span-full space-y-1 break-all">
+                    <dt className="text-muted-foreground">
+                      {t("Pinned snapshot IDs / hashes", "固定快照 ID / hash")}
+                    </dt>
+                    <dd>
+                      {t("Input", "输入")}: {run.input_revision_id ?? "—"} ·{" "}
+                      {run.input_hash ?? "—"}
+                      {run.reference_set_id && (
+                        <>
+                          {" "}
+                          · {t("Reference set", "参考答案集合")}:{" "}
+                          {run.reference_set_id} · {run.reference_set_hash}
+                        </>
+                      )}
+                    </dd>
+                    {run.reference_counts && (
+                      <dd>
+                        {t("Reference states", "参考答案状态")}:{" "}
+                        {Object.entries(run.reference_counts)
+                          .map(([status, count]) => `${status}: ${count}`)
+                          .join(" · ")}
+                      </dd>
+                    )}
+                  </div>
+                )}
                 <div className="col-span-full">
                   <dt className="text-muted-foreground">
                     {t("Blockers", "阻塞项")}
@@ -439,7 +466,11 @@ function EvaluationResultsWorkspaceContent() {
                                   "502",
                                   "503",
                                 ]
-                              : ["provided", "absent"]
+                              : referenceStatusOptions(
+                                  run?.scope === "effectiveness_run_summary.v2"
+                                    ? "qa-json-plan.v3"
+                                    : "qa-json-plan.v2",
+                                )
                       ).map((value) => (
                         <option key={value}>{value}</option>
                       ))}
@@ -478,7 +509,9 @@ function EvaluationResultsWorkspaceContent() {
                           <th className="p-2">{t("Technical", "技术状态")}</th>
                           <th className="p-2">HTTP</th>
                           <th className="p-2">{t("Latency", "延迟")}</th>
-                          <th className="p-2">{t("Reference", "参考答案")}</th>
+                          <th className="p-2">
+                            {t("Reference status", "参考答案状态")}
+                          </th>
                           <th className="p-2">
                             {t("Response evidence", "响应证据")}
                           </th>

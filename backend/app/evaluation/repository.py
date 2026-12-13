@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.evaluation import tables as t
 from app.evaluation.datasets import QASample, SourceDeclaration, dataset_hash
-from app.evaluation.references import input_snapshot_hash, operation_receipt_hash
+from app.evaluation.references import input_snapshot_hash, operation_receipt_hash, operation_request_hash
 
 
 class NotFound(Exception):
@@ -150,9 +150,42 @@ class EvaluationRepository:
                 .mappings()
                 .first()
             )
-            if receipt is None or receipt["operation_kind"] != "input_snapshot_freeze":
+            if receipt is None:
+                claim = (
+                    (
+                        await session.execute(
+                            select(t.evaluation_dat02_operation_claims).where(
+                                t.evaluation_dat02_operation_claims.c.project_id == project_id,
+                                t.evaluation_dat02_operation_claims.c.operation_id == operation_id,
+                                t.evaluation_dat02_operation_claims.c.actor_id == owner,
+                            )
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+                if claim is None or claim["operation_kind"] != "input_snapshot_freeze":
+                    return None
+                claim_document = {key: claim[key] for key in ("operation_id", "project_id", "operation_kind", "resource_id", "request_sha256", "actor_id", "created_at")}
+                if operation_receipt_hash(claim_document) != claim["receipt_sha256"]:
+                    raise Conflict
+                return {
+                    "operation_id": claim["operation_id"],
+                    "id": claim["resource_id"],
+                    "project_id": project_id,
+                    "created_by": owner,
+                    "schema_version": "qa-input-snapshot.v2",
+                    "input_hash": None,
+                    "sample_count": 0,
+                    "created_at": claim["created_at"],
+                    "source_dataset_hash": None,
+                    "dataset_id": None,
+                    "revision": 0,
+                    "status": "unresolved",
+                }
+            if receipt["operation_kind"] != "input_snapshot_freeze":
                 return None
-            receipt_document = {key: receipt[key] for key in ("operation_id", "project_id", "operation_kind", "resource_id", "resource_sha256", "actor_id", "outcome", "created_at")}
+            receipt_document = {key: receipt[key] for key in ("operation_id", "project_id", "operation_kind", "resource_id", "resource_sha256", "request_sha256", "actor_id", "outcome", "created_at")}
             if operation_receipt_hash(receipt_document) != receipt["receipt_sha256"]:
                 raise Conflict
             row = (
@@ -170,15 +203,68 @@ class EvaluationRepository:
             )
             return dict(row) if row is not None else None
 
+    async def list_input_snapshots(self, owner, project_id, dataset_id):
+        async with self.sf() as session:
+            await self._dataset(session, owner, project_id, dataset_id)
+            rows = (
+                (
+                    await session.execute(
+                        select(t.evaluation_input_revisions)
+                        .where(t.evaluation_input_revisions.c.project_id == project_id, t.evaluation_input_revisions.c.dataset_id == dataset_id)
+                        .order_by(t.evaluation_input_revisions.c.revision, t.evaluation_input_revisions.c.id)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            return [dict(row) for row in rows]
+
     async def freeze_input_snapshot(self, owner, project_id, dataset_id, revision: int, input_hash: str, operation_id: str):
         """Persist an immutable v2 input snapshot without changing the v1 dataset freeze state."""
         try:
             operation_id = str(UUID(operation_id))
         except (ValueError, AttributeError, TypeError) as exc:
             raise Conflict from exc
+        request_sha256 = operation_request_hash(
+            {
+                "kind": "input_snapshot_freeze",
+                "project_id": project_id,
+                "dataset_id": dataset_id,
+                "revision": revision,
+                "input_hash": input_hash,
+            }
+        )
         try:
             async with self.sf.begin() as session:
                 await self._project(session, owner, project_id)
+                existing_operation = (await session.execute(select(t.evaluation_dat02_operations).where(t.evaluation_dat02_operations.c.operation_id == operation_id))).mappings().first()
+                if existing_operation is not None:
+                    receipt_document = {key: existing_operation[key] for key in ("operation_id", "project_id", "operation_kind", "resource_id", "resource_sha256", "request_sha256", "actor_id", "outcome", "created_at")}
+                    if (
+                        operation_receipt_hash(receipt_document) != existing_operation["receipt_sha256"]
+                        or existing_operation["project_id"] != project_id
+                        or existing_operation["actor_id"] != owner
+                        or existing_operation["operation_kind"] != "input_snapshot_freeze"
+                        or existing_operation["request_sha256"] != request_sha256
+                    ):
+                        raise Conflict
+                    prior = (
+                        (
+                            await session.execute(
+                                select(t.evaluation_input_revisions).where(
+                                    t.evaluation_input_revisions.c.id == existing_operation["resource_id"], t.evaluation_input_revisions.c.project_id == project_id, t.evaluation_input_revisions.c.operation_id == operation_id
+                                )
+                            )
+                        )
+                        .mappings()
+                        .first()
+                    )
+                    if prior is None:
+                        raise Conflict
+                    return dict(prior)
+                existing_claim = (await session.execute(select(t.evaluation_dat02_operation_claims).where(t.evaluation_dat02_operation_claims.c.operation_id == operation_id))).mappings().first()
+                if existing_claim is not None:
+                    raise Conflict
                 dataset = (await session.execute(select(t.datasets).where(t.datasets.c.id == dataset_id, t.datasets.c.project_id == project_id).with_for_update())).mappings().first()
                 if dataset is None:
                     raise NotFound
@@ -227,6 +313,21 @@ class EvaluationRepository:
                     "created_by": owner,
                     "created_at": now(),
                 }
+                claim_document = {
+                    "operation_id": operation_id,
+                    "project_id": project_id,
+                    "operation_kind": "input_snapshot_freeze",
+                    "resource_id": snapshot_id,
+                    "request_sha256": request_sha256,
+                    "actor_id": owner,
+                    "created_at": snapshot["created_at"],
+                }
+                await session.execute(
+                    insert(t.evaluation_dat02_operation_claims).values(
+                        **claim_document,
+                        receipt_sha256=operation_receipt_hash(claim_document),
+                    )
+                )
                 await session.execute(insert(t.evaluation_input_revisions).values(**snapshot))
                 sample_rows = [
                     {
@@ -243,6 +344,7 @@ class EvaluationRepository:
                     "operation_kind": "input_snapshot_freeze",
                     "resource_id": snapshot_id,
                     "resource_sha256": input_hash,
+                    "request_sha256": request_sha256,
                     "actor_id": owner,
                     "outcome": "committed",
                     "created_at": snapshot["created_at"],

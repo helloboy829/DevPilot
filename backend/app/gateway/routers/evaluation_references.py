@@ -20,6 +20,12 @@ class _StrictBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
 
+class InputSnapshotFreezeBody(_StrictBody):
+    revision: int = Field(ge=1)
+    input_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    operation_id: str = Field(pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$")
+
+
 class ReferenceCreateBody(_StrictBody):
     input_revision_id: str = Field(min_length=1, max_length=64)
     sample_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
@@ -94,6 +100,31 @@ async def _resolve(operation):
         raise HTTPException(422, "Invalid reference lifecycle request", headers=_headers()) from None
 
 
+@router.post("/{project_id}/datasets/{dataset_id}/input-revisions")
+@require_permission("evaluation_projects", "write")
+async def freeze_input_revision(project_id: str, dataset_id: str, payload: InputSnapshotFreezeBody, request: Request):
+    owner, reference_repo = await _context(request)
+    dataset_repo = getattr(request.app.state, "evaluation_repo", None)
+    if dataset_repo is None:
+        raise HTTPException(503, "Persistent evaluation database is unavailable", headers=_headers())
+    snapshot = await _resolve(dataset_repo.freeze_input_snapshot(owner, project_id, dataset_id, payload.revision, payload.input_hash, payload.operation_id))
+    receipt = await _resolve(reference_repo.get_operation_receipt(owner, project_id, payload.operation_id))
+    if receipt is None or receipt.resource_id != snapshot["id"]:
+        raise HTTPException(503, "Input snapshot write outcome is unknown; reconcile only this operation ID", headers=_headers())
+    return JSONResponse({"input_revision": _safe_dict(snapshot), "operation": _safe_dict(receipt)}, headers=_headers())
+
+
+@router.get("/{project_id}/datasets/{dataset_id}/input-revisions")
+@require_permission("evaluation_projects", "read")
+async def list_input_revisions(project_id: str, dataset_id: str, request: Request):
+    owner, _reference_repo = await _context(request)
+    dataset_repo = getattr(request.app.state, "evaluation_repo", None)
+    if dataset_repo is None:
+        raise HTTPException(503, "Persistent evaluation database is unavailable", headers=_headers())
+    revisions = await _resolve(dataset_repo.list_input_snapshots(owner, project_id, dataset_id))
+    return JSONResponse({"input_revisions": _safe_dict(revisions)}, headers=_headers())
+
+
 @router.get("/{project_id}/reference-revisions")
 @require_permission("evaluation_projects", "read")
 async def list_reference_revisions(project_id: str, request: Request, input_revision_id: str | None = Query(default=None, max_length=64)):
@@ -116,8 +147,17 @@ async def get_reference_operation(project_id: str, operation_id: UUID, request: 
     owner, repo = await _context(request)
     receipt = await _resolve(repo.get_operation_receipt(owner, project_id, str(operation_id)))
     if receipt is None:
-        return JSONResponse({"status": "unknown", "operation_id": str(operation_id)}, headers=_headers())
-    return JSONResponse({"status": "committed", "operation": _safe_dict(receipt)}, headers=_headers())
+        dataset_repo = getattr(request.app.state, "evaluation_repo", None)
+        recovered = await _resolve(dataset_repo.get_input_snapshot_by_operation_id(owner, project_id, str(operation_id))) if dataset_repo is not None else None
+        if recovered is None:
+            return JSONResponse({"status": "unknown", "operation_id": str(operation_id)}, headers=_headers())
+        if recovered.get("status") == "unresolved":
+            return JSONResponse({"status": "unresolved", "operation": {"operation_id": str(operation_id), "operation_kind": "input_snapshot_freeze", "resource_id": recovered["id"]}}, status_code=202, headers=_headers())
+        return JSONResponse(
+            {"status": "committed", "operation": {"operation_id": str(operation_id), "operation_kind": "input_snapshot_freeze", "resource_id": recovered["id"], "resource_sha256": recovered["input_hash"]}}, headers=_headers()
+        )
+    status = "unresolved" if receipt.outcome == "unresolved" else "committed"
+    return JSONResponse({"status": status, "operation": _safe_dict(receipt)}, headers=_headers())
 
 
 @router.post("/{project_id}/reference-revisions")
@@ -192,6 +232,14 @@ async def reveal_reference_body(project_id: str, revision_id: str, payload: Reve
     except (ValueError, ValidationError):
         raise HTTPException(422, "Invalid reference access request", headers=_headers()) from None
     return JSONResponse({"reference_revision_id": revision_id, "body": body}, headers=_headers())
+
+
+@router.get("/{project_id}/input-revisions/{input_revision_id}/reference-sets")
+@require_permission("evaluation_projects", "read")
+async def list_reference_sets(project_id: str, input_revision_id: str, request: Request):
+    owner, repo = await _context(request)
+    reference_sets = await _resolve(repo.list_reference_sets(owner, project_id, input_revision_id))
+    return JSONResponse({"reference_sets": _safe_dict(reference_sets)}, headers=_headers())
 
 
 @router.post("/{project_id}/reference-sets")

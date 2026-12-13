@@ -109,20 +109,25 @@ evaluation_submission_snapshot_bindings = Table(
     Column("reference_set_hash", String(64), nullable=True),
     ForeignKeyConstraint(["submission_id"], ["evaluation_submissions.id"], name="fk_evaluation_submission_snapshot_parent"),
     ForeignKeyConstraint(
-        ["input_revision_id", "project_id", "input_hash"], ["evaluation_input_revisions.id", "evaluation_input_revisions.project_id", "evaluation_input_revisions.input_hash"], name="fk_evaluation_submission_input_snapshot"
+        ["input_revision_id", "project_id", "input_hash"],
+        ["evaluation_input_revisions.id", "evaluation_input_revisions.project_id", "evaluation_input_revisions.input_hash"],
+        name="fk_evaluation_submission_input_snapshot",
     ),
     ForeignKeyConstraint(
-        ["reference_set_id", "project_id", "reference_set_hash"], ["evaluation_reference_sets.id", "evaluation_reference_sets.project_id", "evaluation_reference_sets.reference_set_hash"], name="fk_evaluation_submission_reference_set"
+        ["reference_set_id", "project_id", "reference_set_hash"],
+        ["evaluation_reference_sets.id", "evaluation_reference_sets.project_id", "evaluation_reference_sets.reference_set_hash"],
+        name="fk_evaluation_submission_reference_set",
     ),
-    CheckConstraint("input_revision_id IS NOT NULL AND length(input_hash) = 64 AND input_hash = lower(input_hash)", name="ck_evaluation_submission_input_binding"),
+    CheckConstraint(
+        "input_revision_id IS NOT NULL AND length(input_hash) = 64 AND input_hash = lower(input_hash)",
+        name="ck_evaluation_submission_input_binding",
+    ),
     CheckConstraint(
         "(reference_set_id IS NULL AND reference_set_revision IS NULL AND reference_set_hash IS NULL) OR "
         "(reference_set_id IS NOT NULL AND reference_set_revision >= 1 AND length(reference_set_hash) = 64 AND reference_set_hash = lower(reference_set_hash))",
         name="ck_evaluation_submission_reference_binding",
     ),
 )
-
-
 registry_audit = Table(
     "evaluation_registry_audit",
     metadata,
@@ -1601,12 +1606,14 @@ evaluation_dat02_operations = Table(
     Column("operation_kind", String(32), nullable=False),
     Column("resource_id", String(64), nullable=False),
     Column("resource_sha256", String(64), nullable=True),
+    Column("request_sha256", String(64), nullable=False),
     Column("actor_id", String(64), nullable=False),
     Column("outcome", String(16), nullable=False),
     Column("receipt_sha256", String(64), nullable=False),
     Column("created_at", String(40), nullable=False),
     ForeignKeyConstraint(["project_id"], ["evaluation_projects.id"], name="fk_eval_reference_operation_project"),
     CheckConstraint("length(operation_id) = 36", name="ck_eval_reference_operation_id"),
+    CheckConstraint("length(request_sha256) = 64 AND request_sha256 = lower(request_sha256)", name="ck_eval_reference_operation_request_hash"),
     CheckConstraint(
         "operation_kind IN ('input_snapshot_freeze','candidate_create','candidate_replace','decision','reference_set_create','body_reveal')",
         name="ck_eval_reference_operation_kind",
@@ -1619,3 +1626,22 @@ evaluation_dat02_operations = Table(
     CheckConstraint("length(receipt_sha256) = 64 AND receipt_sha256 = lower(receipt_sha256)", name="ck_eval_reference_operation_receipt_hash"),
 )
 Index("ix_eval_reference_operations_project_created", evaluation_dat02_operations.c.project_id, evaluation_dat02_operations.c.created_at)
+
+evaluation_dat02_operation_claims = Table(
+    "evaluation_dat02_operation_claims",
+    metadata,
+    Column("operation_id", String(36), primary_key=True),
+    Column("project_id", String(64), nullable=False),
+    Column("operation_kind", String(32), nullable=False),
+    Column("resource_id", String(64), nullable=False),
+    Column("request_sha256", String(64), nullable=False),
+    Column("actor_id", String(64), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    Column("receipt_sha256", String(64), nullable=False),
+    ForeignKeyConstraint(["project_id"], ["evaluation_projects.id"], name="fk_eval_dat02_claim_project"),
+    CheckConstraint("length(operation_id) = 36", name="ck_eval_dat02_claim_operation_id"),
+    CheckConstraint("operation_kind IN ('input_snapshot_freeze','candidate_create','candidate_replace','decision','reference_set_create','body_reveal')", name="ck_eval_dat02_claim_kind"),
+    CheckConstraint("length(request_sha256) = 64 AND request_sha256 = lower(request_sha256)", name="ck_eval_dat02_claim_request_hash"),
+    CheckConstraint("length(receipt_sha256) = 64 AND receipt_sha256 = lower(receipt_sha256)", name="ck_eval_dat02_claim_receipt_hash"),
+)
+Index("ix_eval_dat02_claims_project_created", evaluation_dat02_operation_claims.c.project_id, evaluation_dat02_operation_claims.c.created_at)

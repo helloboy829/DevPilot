@@ -10,8 +10,15 @@ import {
 
 import { EvaluationPlanPanel } from "@/components/workspace/evaluation-plan-panel";
 
-const state = rs.hoisted(() => ({ api: rs.fn() }));
+const state = rs.hoisted(() => ({
+  api: rs.fn(),
+  snapshotPayload: null as Record<string, unknown> | null,
+  snapshot: null as Record<string, unknown> | null,
+}));
 rs.mock("@/core/evaluation/api", () => ({ evaluationApi: state.api }));
+rs.mock("@/core/auth/AuthProvider", () => ({
+  useAuth: () => ({ user: { id: "account-1" } }),
+}));
 const request = {
   id: "r1",
   project_id: "p1",
@@ -29,6 +36,12 @@ const dataset = {
   revision: 2,
   content_hash: "b".repeat(64),
   purpose: "baseline",
+};
+const draftDataset = {
+  ...dataset,
+  id: "d2",
+  name: "QA draft v2",
+  status: "draft",
 };
 const consent = /I confirm freezing this definition only/;
 function saved(payload: Record<string, unknown>) {
@@ -53,13 +66,72 @@ function saved(payload: Record<string, unknown>) {
 }
 beforeEach(() => {
   state.api.mockReset();
+  state.snapshotPayload = null;
+  state.snapshot = null;
+  window.localStorage.removeItem(
+    "devpilot.dat02.input-snapshot.pending.v1:account-1",
+  );
   state.api.mockImplementation(
     async (route: string, payload?: Record<string, unknown>) => {
       if (route.endsWith("/components"))
         return {
           components: [{ id: "c1", name_at_link: "Fixture", kind: "llm" }],
         };
-      if (route.endsWith("/datasets")) return { datasets: [dataset] };
+      if (route.endsWith("/datasets"))
+        return { datasets: [dataset, draftDataset] };
+      if (route.endsWith("/datasets/d2/samples"))
+        return {
+          samples: [
+            {
+              sample_id: "q1",
+              input: "Question one",
+              source_ref: "record:1",
+              slice_tag: "default",
+            },
+            {
+              sample_id: "q2",
+              input: "Question two",
+              source_ref: "record:2",
+              slice_tag: "default",
+            },
+          ],
+        };
+      if (route.endsWith("/datasets/d2/input-revisions")) {
+        if (payload) {
+          state.snapshotPayload = payload;
+          state.snapshot = {
+            id: "input-r1",
+            operation_id: String(payload.operation_id),
+            project_id: "p1",
+            dataset_id: "d2",
+            revision: Number(payload.revision),
+            source_dataset_hash: "c".repeat(64),
+            input_hash: String(payload.input_hash),
+            sample_count: 2,
+            schema_version: "qa-input-snapshot.v2",
+            created_by: "account-1",
+            created_at: "2026-12-13T00:00:00Z",
+          };
+          return {
+            input_revision: state.snapshot,
+            operation: {
+              operation_id: payload.operation_id,
+              project_id: "p1",
+              operation_kind: "input_snapshot_freeze",
+              resource_id: "input-r1",
+              resource_sha256: payload.input_hash,
+              request_sha256: "f".repeat(64),
+              actor_id: "account-1",
+              outcome: "committed",
+              receipt_sha256: "e".repeat(64),
+              created_at: "2026-12-13T00:00:00Z",
+            },
+          };
+        }
+        return { input_revisions: state.snapshot ? [state.snapshot] : [] };
+      }
+      if (route.endsWith("/input-revisions/input-r1/reference-sets"))
+        return { reference_sets: [] };
       if (route.endsWith("/request-versions"))
         return { request_versions: [request] };
       if (route.endsWith("/plans"))
@@ -93,10 +165,58 @@ async function ready() {
     ["Output JSON pointer", "/a"],
   ])
     fireEvent.change(screen.getByLabelText(label!), { target: { value } });
+  await waitFor(() =>
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Load / refresh plan sources",
+      }).disabled,
+    ).toBe(false),
+  );
   fireEvent.click(screen.getByRole("checkbox", { name: consent }));
 }
 const writes = () =>
   state.api.mock.calls.filter(([, payload]) => payload !== undefined);
+it("explicitly freezes a v2 input snapshot and binds the original hash to the plan", async () => {
+  render(<EvaluationPlanPanel projectId="p1" zh={false} />);
+  await ready();
+  await screen.findByRole("option", { name: /QA draft v2/ });
+  fireEvent.change(
+    screen.getByRole("combobox", { name: "QA dataset version" }),
+    { target: { value: "d2" } },
+  );
+  await waitFor(() =>
+    expect(state.api).toHaveBeenCalledWith(
+      expect.stringContaining("/datasets/d2/input-revisions"),
+      undefined,
+      "GET",
+      65536,
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Create snapshot" }));
+  await screen.findByText(/Input snapshot pinned/);
+  expect(state.snapshotPayload).toMatchObject({
+    revision: 2,
+    input_hash: expect.stringMatching(/^[0-9a-f]{64}$/),
+    operation_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+  });
+  expect(JSON.stringify(state.snapshotPayload)).not.toContain("expected");
+
+  fireEvent.click(screen.getByRole("checkbox", { name: consent }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Freeze plan definition" }),
+  );
+  await waitFor(() => expect(writes()).toHaveLength(2));
+  expect(writes()[0]![1]).toMatchObject({
+    revision: 2,
+    operation_id: state.snapshotPayload!.operation_id,
+    input_hash: state.snapshotPayload!.input_hash,
+  });
+  expect(writes()[1]![1]).toMatchObject({
+    input_revision_id: "input-r1",
+    input_hash: state.snapshotPayload!.input_hash,
+  });
+});
+
 it("performs no implicit reads, key requests, model calls or writes", () => {
   render(<EvaluationPlanPanel projectId="p1" zh={false} />);
   expect(state.api).not.toHaveBeenCalled();

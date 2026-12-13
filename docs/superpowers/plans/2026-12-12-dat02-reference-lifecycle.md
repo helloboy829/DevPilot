@@ -300,7 +300,7 @@
 
 - [x] **Step 1: Add failing cross-consumer regressions.**
 
-  Added failing regressions for pinned performance-scenario cases, post-revocation scenario/run admission, execution snapshot gating, and historical result denominator/status/body concealment. Export/registry and remaining evidence gates are still outstanding.
+  Added synthetic regressions for pinned performance cases and post-revocation scenario/run admission, v2 execution admission, historical result status/body concealment, evidence review, and v2 authorized export inputs/revocation. A proposed v2 registry-inventory change was explicitly removed as out of scope; the pre-existing registry-v1 suite remains covered.
 
 - [x] **Step 2: Run the focused consumer tests before changes.**
 
@@ -313,11 +313,11 @@
 
 - [x] **Step 3: Implement the shared resolver and consumer-specific guards.**
 
-  Implemented the shared resolver at plan, scenario, performance-run, dispatch-journal, execution-admission, effectiveness-result, registry-inventory, and authorized-export entry points. V1 keeps its expected-inclusive compatibility path. V2 reads immutable input rows, keeps the input denominator, blocks revoked bindings for new work and any later body reveal, and projects status-only metadata for history. Existing report/evidence archives remain immutable and ordinary projections do not carry the reference body. Evidence review, registry inventory, export receipt, status-only result projection, and explicit reveal denial are covered by synthetic regressions. No reference answer is included in ordinary result/evidence projections or export packages.
+  Implemented the shared resolver at plan, scenario, performance-run, dispatch-journal, execution-admission, effectiveness-result, human-evidence, and authorized-export entry points. V1 keeps its expected-inclusive compatibility path. V2 reads immutable input rows, keeps the input denominator, blocks revoked bindings for new work and any later body reveal, and projects status-only metadata for history. Existing report/evidence archives remain immutable; ordinary projections and export packages carry no reference body. The temporary registry-v2 extension was removed because the inventory-only `evaluation_submissions` module is outside this approved consumer scope; its v1 schema/hash behavior stays unchanged.
 
-- [x] **Step 4: Run adjacent suites and commit.**
+- [ ] **Step 4: Run adjacent suites and commit.**
 
-  Fresh migration/recovery/plan/reference/router/registry/export/performance/results/evidence focused bundle: **272 passed / 1 skipped** (PostgreSQL parity skipped because `TEST_POSTGRES_URI` is absent). Six v2-specific run/scenario/execution/result/evidence/registry/export regressions: **6 passed**. Ruff check, Ruff format check, and `git diff --check` pass. The separate broad Windows admission suite still has an existing platform-only failure at directory fsync; Linux exact-SHA CI is required before claiming full consumer acceptance.
+  Earlier focused migration/recovery/plan/reference/router/registry/export/performance/results/evidence bundle: **272 passed / 1 skipped** (PostgreSQL parity skipped because `TEST_POSTGRES_URI` is absent). Six v2-specific consumer regressions: **6 passed**. On 2026-12-13, Task 2/3/4 focused tests passed **49 passed / 1 skipped** and the updated registry/migration slice passed **23 passed / 1 skipped** after restoring the additive registry binding table. The broader Windows consumer rerun is in progress; the previous run exposed 27 failures, including Windows directory-fsync limitations and the temporarily missing registry metadata table, which has since been restored. Linux exact-SHA CI remains required before claiming full consumer acceptance.
 
 ## Task 7: Add Frontend Status, Plan Binding, and Reveal Boundaries
 
@@ -334,7 +334,7 @@
 
 - [ ] **Step 1: Add failing unit/DOM/browser tests.**
 
-  Cover status labels, revoked historical bindings, denominator preservation, no body on ordinary results, stale plan selection reset, and exact-ID reconciliation for uncertain reference writes.
+  Frontend unit tests now cover v1/v2 status choices, v2 plan binding, canonical input-snapshot hashing and exact-ID pending-operation journal behavior. Plan-panel DOM covers explicit input snapshot creation, no reference text in snapshot request, and binding the returned input revision/hash into a new plan. Revoked historical bindings, no body in ordinary result projections, stale selection reset and reference-write exact-ID reconciliation still need component/browser-level regression coverage.
 
 - [ ] **Step 2: Run frontend focused tests to verify failures.**
 
@@ -346,7 +346,7 @@
 
 - [ ] **Step 3: Implement the minimal typed DTO and UI changes.**
 
-  Keep old `provided/absent` rendering for v1 result envelopes. Clear selected reference set, plan consent, and stale notices when project/dataset/component changes. Use page memory only for explicitly authorized reveal content and clear on close/unmount.
+  Typed v2 plan/result metadata and input snapshot/reference-set selection are implemented; old `provided/absent` status options remain distinct for v1. The plan UI can bind a reference set and require current approvals, and the results UI projects status and snapshot metadata without loading body text. Candidate authoring, approval/rejection/revocation controls and explicit audited reveal UI are not yet implemented; stale-plan/result browser regressions remain open. Use page memory only for explicitly authorized reveal content and clear on close/unmount.
 
 - [ ] **Step 4: Run unit, check, format, and browser tests; commit.**
 

@@ -254,8 +254,9 @@ async def test_v2_input_freeze_copies_exact_input_rows_and_survives_draft_replac
     assert frozen["operation_id"] == operation_id
     assert await repository.get_input_snapshot_by_operation_id("owner", project["id"], operation_id) == frozen
     assert await repository.get_input_snapshot_by_operation_id("owner", project["id"], str(uuid4())) is None
-    with pytest.raises(Conflict):
-        await repository.freeze_input_snapshot("owner", project["id"], dataset["id"], imported["revision"], input_snapshot_hash(original_samples), operation_id)
+    replay = await repository.freeze_input_snapshot("owner", project["id"], dataset["id"], imported["revision"], input_snapshot_hash(original_samples), operation_id)
+    assert replay["id"] == frozen["id"]
+    assert replay == frozen
     assert frozen["revision"] == imported["revision"]
     assert frozen["sample_count"] == 1
     assert frozen["schema_version"] == "qa-input-snapshot.v2"

@@ -16,8 +16,9 @@ IMMUTABLE_TABLES = (
     "evaluation_reference_sets",
     "evaluation_reference_set_items",
     "evaluation_reference_access_audit",
-    "evaluation_dat02_operations",
     "evaluation_submission_snapshot_bindings",
+    "evaluation_dat02_operations",
+    "evaluation_dat02_operation_claims",
 )
 
 
@@ -264,6 +265,37 @@ def upgrade():
     )
 
     op.create_table(
+        "evaluation_submission_snapshot_bindings",
+        sa.Column("submission_id", sa.String(64), primary_key=True),
+        sa.Column("project_id", sa.String(64), nullable=False),
+        sa.Column("input_revision_id", sa.String(64), nullable=False),
+        sa.Column("input_hash", sa.String(64), nullable=False),
+        sa.Column("reference_set_id", sa.String(64), nullable=True),
+        sa.Column("reference_set_revision", sa.Integer, nullable=True),
+        sa.Column("reference_set_hash", sa.String(64), nullable=True),
+        sa.ForeignKeyConstraint(["submission_id"], ["evaluation_submissions.id"], name="fk_evaluation_submission_snapshot_parent"),
+        sa.ForeignKeyConstraint(
+            ["input_revision_id", "project_id", "input_hash"],
+            ["evaluation_input_revisions.id", "evaluation_input_revisions.project_id", "evaluation_input_revisions.input_hash"],
+            name="fk_evaluation_submission_input_snapshot",
+        ),
+        sa.ForeignKeyConstraint(
+            ["reference_set_id", "project_id", "reference_set_hash"],
+            ["evaluation_reference_sets.id", "evaluation_reference_sets.project_id", "evaluation_reference_sets.reference_set_hash"],
+            name="fk_evaluation_submission_reference_set",
+        ),
+        sa.CheckConstraint(
+            "input_revision_id IS NOT NULL AND length(input_hash) = 64 AND input_hash = lower(input_hash)",
+            name="ck_evaluation_submission_input_binding",
+        ),
+        sa.CheckConstraint(
+            "(reference_set_id IS NULL AND reference_set_revision IS NULL AND reference_set_hash IS NULL) OR "
+            "(reference_set_id IS NOT NULL AND reference_set_revision >= 1 AND length(reference_set_hash) = 64 AND reference_set_hash = lower(reference_set_hash))",
+            name="ck_evaluation_submission_reference_binding",
+        ),
+    )
+
+    op.create_table(
         "evaluation_reference_access_audit",
         sa.Column("id", sa.String(64), primary_key=True),
         sa.Column("project_id", sa.String(64), nullable=False),
@@ -305,12 +337,14 @@ def upgrade():
         sa.Column("operation_kind", sa.String(32), nullable=False),
         sa.Column("resource_id", sa.String(64), nullable=False),
         sa.Column("resource_sha256", sa.String(64), nullable=True),
+        sa.Column("request_sha256", sa.String(64), nullable=False),
         sa.Column("actor_id", sa.String(64), nullable=False),
         sa.Column("outcome", sa.String(16), nullable=False),
         sa.Column("receipt_sha256", sa.String(64), nullable=False),
         sa.Column("created_at", sa.String(40), nullable=False),
         sa.ForeignKeyConstraint(["project_id"], ["evaluation_projects.id"], name="fk_eval_reference_operation_project"),
         sa.CheckConstraint("length(operation_id) = 36", name="ck_eval_reference_operation_id"),
+        sa.CheckConstraint("length(request_sha256) = 64 AND request_sha256 = lower(request_sha256)", name="ck_eval_reference_operation_request_hash"),
         sa.CheckConstraint(
             "operation_kind IN ('input_snapshot_freeze','candidate_create','candidate_replace','decision','reference_set_create','body_reveal')",
             name="ck_eval_reference_operation_kind",
@@ -332,27 +366,25 @@ def upgrade():
     )
 
     op.create_table(
-        "evaluation_submission_snapshot_bindings",
-        sa.Column("submission_id", sa.String(64), primary_key=True),
+        "evaluation_dat02_operation_claims",
+        sa.Column("operation_id", sa.String(36), primary_key=True),
         sa.Column("project_id", sa.String(64), nullable=False),
-        sa.Column("input_revision_id", sa.String(64), nullable=False),
-        sa.Column("input_hash", sa.String(64), nullable=False),
-        sa.Column("reference_set_id", sa.String(64), nullable=True),
-        sa.Column("reference_set_revision", sa.Integer, nullable=True),
-        sa.Column("reference_set_hash", sa.String(64), nullable=True),
-        sa.ForeignKeyConstraint(["submission_id"], ["evaluation_submissions.id"], name="fk_evaluation_submission_snapshot_parent"),
-        sa.ForeignKeyConstraint(
-            ["input_revision_id", "project_id", "input_hash"], ["evaluation_input_revisions.id", "evaluation_input_revisions.project_id", "evaluation_input_revisions.input_hash"], name="fk_evaluation_submission_input_snapshot"
-        ),
-        sa.ForeignKeyConstraint(
-            ["reference_set_id", "project_id", "reference_set_hash"], ["evaluation_reference_sets.id", "evaluation_reference_sets.project_id", "evaluation_reference_sets.reference_set_hash"], name="fk_evaluation_submission_reference_set"
-        ),
-        sa.CheckConstraint("input_revision_id IS NOT NULL AND length(input_hash) = 64 AND input_hash = lower(input_hash)", name="ck_evaluation_submission_input_binding"),
-        sa.CheckConstraint(
-            "(reference_set_id IS NULL AND reference_set_revision IS NULL AND reference_set_hash IS NULL) OR "
-            "(reference_set_id IS NOT NULL AND reference_set_revision >= 1 AND length(reference_set_hash) = 64 AND reference_set_hash = lower(reference_set_hash))",
-            name="ck_evaluation_submission_reference_binding",
-        ),
+        sa.Column("operation_kind", sa.String(32), nullable=False),
+        sa.Column("resource_id", sa.String(64), nullable=False),
+        sa.Column("request_sha256", sa.String(64), nullable=False),
+        sa.Column("actor_id", sa.String(64), nullable=False),
+        sa.Column("created_at", sa.String(40), nullable=False),
+        sa.Column("receipt_sha256", sa.String(64), nullable=False),
+        sa.ForeignKeyConstraint(["project_id"], ["evaluation_projects.id"], name="fk_eval_dat02_claim_project"),
+        sa.CheckConstraint("length(operation_id) = 36", name="ck_eval_dat02_claim_operation_id"),
+        sa.CheckConstraint("operation_kind IN ('input_snapshot_freeze','candidate_create','candidate_replace','decision','reference_set_create','body_reveal')", name="ck_eval_dat02_claim_kind"),
+        sa.CheckConstraint("length(request_sha256) = 64 AND request_sha256 = lower(request_sha256)", name="ck_eval_dat02_claim_request_hash"),
+        sa.CheckConstraint("length(receipt_sha256) = 64 AND receipt_sha256 = lower(receipt_sha256)", name="ck_eval_dat02_claim_receipt_hash"),
+    )
+    op.create_index(
+        "ix_eval_dat02_claims_project_created",
+        "evaluation_dat02_operation_claims",
+        ["project_id", "created_at"],
     )
 
     _create_immutability_guards()
@@ -370,11 +402,13 @@ def downgrade():
                 op.execute(f"DROP TRIGGER IF EXISTS {trigger} ON {table_name}")
                 op.execute(f"DROP FUNCTION IF EXISTS reject_{table_name}_{suffix}()")
 
-    op.drop_table("evaluation_submission_snapshot_bindings")
+    op.drop_index("ix_eval_dat02_claims_project_created", table_name="evaluation_dat02_operation_claims")
+    op.drop_table("evaluation_dat02_operation_claims")
     op.drop_index("ix_eval_reference_operations_project_created", table_name="evaluation_dat02_operations")
     op.drop_table("evaluation_dat02_operations")
     op.drop_index("ix_eval_reference_access_audit_revision_time", table_name="evaluation_reference_access_audit")
     op.drop_table("evaluation_reference_access_audit")
+    op.drop_table("evaluation_submission_snapshot_bindings")
     op.drop_table("evaluation_reference_set_items")
     op.drop_table("evaluation_reference_sets")
     op.drop_index("ix_eval_reference_decision_revision_time", table_name="evaluation_reference_decisions")

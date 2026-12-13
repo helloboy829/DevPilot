@@ -108,8 +108,9 @@ class ReferenceOperationDTO(_StrictDTO):
     operation_kind: Literal["input_snapshot_freeze", "candidate_create", "candidate_replace", "decision", "reference_set_create", "body_reveal"]
     resource_id: str
     resource_sha256: str | None
+    request_sha256: str
     actor_id: str
-    outcome: Literal["committed", "allowed", "denied"]
+    outcome: Literal["committed", "allowed", "denied", "unresolved"]
     receipt_sha256: str
     created_at: datetime
 
@@ -134,6 +135,11 @@ def _canonical_hash(value: Any) -> str:
 
 def operation_receipt_hash(document: dict[str, Any]) -> str:
     """Hash immutable operation metadata only; never include body contents."""
+    return _canonical_hash(document)
+
+
+def operation_request_hash(document: dict[str, Any]) -> str:
+    """Fingerprint the exact requested operation without storing request content."""
     return _canonical_hash(document)
 
 

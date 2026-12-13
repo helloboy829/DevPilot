@@ -45,6 +45,7 @@ async def api(tmp_path):
 
     app = FastAPI()
     app.state.evaluation_reference_repo = repository
+    app.state.evaluation_repo = datasets
     app.state.actor = 101
     app.state.internal = False
     app.state.permissions = [Permissions.EVALUATION_PROJECTS_READ, Permissions.EVALUATION_PROJECTS_WRITE, Permissions.EVALUATION_PROJECTS_REVIEW]
@@ -63,6 +64,37 @@ async def api(tmp_path):
     async with AsyncClient(transport=ASGITransport(app), base_url="http://fixture") as client:
         yield client, app, owner, project, input_revision, base
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_input_snapshot_api_freezes_and_reconciles_original_operation(api):
+    client, app, _owner, _project, _initial_revision, base = api
+    dataset = await app.state.evaluation_repo.create_dataset(
+        str(UUID(int=101)),
+        base.rsplit("/", 1)[1],
+        "Snapshot API dataset",
+        "baseline",
+        SourceDeclaration(label="Synthetic", reference="fixture:snapshot", authorization_basis="Synthetic owned", attested=True),
+    )
+    samples = parse_samples(DatasetImport(revision=1, format="json", content=json.dumps([{"sample_id": "q1", "input": "API pinned input", "source_ref": "record:api"}])))
+    imported = await app.state.evaluation_repo.replace_samples(str(UUID(int=101)), base.rsplit("/", 1)[1], dataset["id"], dataset["revision"], samples)
+    from app.evaluation.references import input_snapshot_hash
+
+    path = f"{base}/datasets/{dataset['id']}/input-revisions"
+    operation_id = str(uuid4())
+    invalid = await client.post(path, json={"revision": imported["revision"], "input_hash": "a" * 64, "operation_id": str(uuid4())})
+    assert invalid.status_code == 409
+    payload = {"revision": imported["revision"], "input_hash": input_snapshot_hash(samples), "operation_id": operation_id}
+    created = await client.post(path, json=payload)
+    assert created.status_code == 200
+    assert created.json()["input_revision"]["input_hash"] == payload["input_hash"]
+    assert created.json()["operation"]["operation_id"] == operation_id
+    assert len((await client.get(path)).json()["input_revisions"]) == 1
+    duplicate = await client.post(path, json=payload)
+    assert duplicate.status_code == 200
+    assert duplicate.json()["input_revision"]["id"] == created.json()["input_revision"]["id"]
+    receipt = await client.get(base + "/reference-operations/" + operation_id)
+    assert receipt.status_code == 200 and receipt.json()["operation"]["resource_id"] == created.json()["input_revision"]["id"]
 
 
 def candidate_payload(input_revision_id: str, op_id: str | None = None, text: str = "SYNTHETIC_PRIVATE_REFERENCE"):

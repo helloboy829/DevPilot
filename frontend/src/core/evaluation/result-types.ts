@@ -1,4 +1,19 @@
+export type ReferenceStatusV1 = "provided" | "absent";
+export type ReferenceStatusV2 =
+  | "not_provided"
+  | "candidate"
+  | "approved"
+  | "rejected"
+  | "revoked";
+export type ReferenceStatus = ReferenceStatusV1 | ReferenceStatusV2;
+
 export type ResultRun = {
+  scope?: "effectiveness_run_summary.v1" | "effectiveness_run_summary.v2";
+  input_revision_id?: string;
+  input_hash?: string;
+  reference_set_id?: string;
+  reference_set_hash?: string;
+  reference_counts?: Partial<Record<ReferenceStatusV2, number>>;
   run_id: string;
   project_id: string;
   plan_id: string;
@@ -19,7 +34,7 @@ export type ResultCase = {
   case_id: string;
   ordinal: number;
   integrity_status: string;
-  reference_status: string;
+  reference_status: ReferenceStatus;
   dispatch_state: string | null;
   kind: string | null;
   http_status: number | null;

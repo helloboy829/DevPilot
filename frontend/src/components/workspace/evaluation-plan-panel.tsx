@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useAuth } from "@/core/auth/AuthProvider";
 import type { ProjectComponent } from "@/core/datasets/registry-types";
 import type { DatasetVersion } from "@/core/datasets/types";
 import { evaluationApi } from "@/core/evaluation/api";
@@ -14,7 +15,21 @@ import {
   type PlanForm,
 } from "@/core/evaluation/plan-form";
 import type { FrozenPlan, PlanCreate } from "@/core/evaluation/plan-types";
+import {
+  freezeInputSnapshot,
+  getReferenceOperation,
+  inputSnapshotHash,
+  listInputSnapshots,
+  listReferenceSets,
+  type InputSnapshot,
+  type ReferenceSet,
+} from "@/core/evaluation/references-api";
 import type { RequestVersionMetadata } from "@/core/evaluation/request-version-types";
+import {
+  clearPendingInputSnapshotOperation,
+  persistPendingInputSnapshotOperation,
+  readPendingInputSnapshotOperation,
+} from "@/core/evaluation/snapshot-pending";
 
 const selectStyle =
   "bg-background w-full min-w-0 rounded-md border px-3 py-2 text-sm";
@@ -34,6 +49,18 @@ export function EvaluationPlanPanel({
   const [componentId, setComponentId] = useState("");
   const [requestId, setRequestId] = useState("");
   const [datasetId, setDatasetId] = useState("");
+  const [inputSnapshots, setInputSnapshots] = useState<InputSnapshot[]>([]);
+  const [inputRevisionId, setInputRevisionId] = useState("");
+  const [referenceSets, setReferenceSets] = useState<ReferenceSet[]>([]);
+  const [referenceSetId, setReferenceSetId] = useState("");
+  const [referenceRequired, setReferenceRequired] = useState(false);
+  const [pendingSnapshotOperationId, setPendingSnapshotOperationId] = useState<
+    string | null
+  >(null);
+  const [pendingSnapshotDatasetId, setPendingSnapshotDatasetId] = useState<
+    string | null
+  >(null);
+  const { user } = useAuth();
   const [form, setForm] = useState(initialPlanForm);
   const [loaded, setLoaded] = useState(false);
   const [versionsLoaded, setVersionsLoaded] = useState(false);
@@ -46,9 +73,36 @@ export function EvaluationPlanPanel({
   const lock = useRef(false);
   const base = `evaluation/projects/${encodeURIComponent(projectId)}`;
   const request = versions.find((row) => row.id === requestId);
-  const dataset = datasets.find(
-    (row) => row.id === datasetId && row.status === "frozen",
+  const selectedDataset = datasets.find((row) => row.id === datasetId);
+  const inputRevision = inputSnapshots.find(
+    (row) => row.id === inputRevisionId,
   );
+  const referenceSet = referenceSets.find((row) => row.id === referenceSetId);
+  const dataset =
+    selectedDataset && inputRevision
+      ? {
+          ...selectedDataset,
+          revision: inputRevision.revision,
+          content_hash: inputRevision.source_dataset_hash,
+          sample_count: inputRevision.sample_count,
+        }
+      : selectedDataset?.status === "frozen"
+        ? selectedDataset
+        : undefined;
+  const snapshotBinding = inputRevision
+    ? {
+        input_revision_id: inputRevision.id,
+        input_hash: inputRevision.input_hash,
+        ...(referenceSet
+          ? {
+              reference_set_id: referenceSet.id,
+              reference_set_revision: referenceSet.revision,
+              reference_set_hash: referenceSet.reference_set_hash,
+            }
+          : {}),
+        reference_required: referenceRequired,
+      }
+    : undefined;
   let preview: PlanCreate | undefined;
   try {
     preview = buildPlanPayload(
@@ -58,6 +112,7 @@ export function EvaluationPlanPanel({
       request,
       dataset,
       true,
+      snapshotBinding,
     );
   } catch {
     /* Incomplete form: never submit. */
@@ -65,10 +120,30 @@ export function EvaluationPlanPanel({
 
   useEffect(() => {
     const lifecycle = epoch;
+    if (user?.id) {
+      try {
+        const pendingId = readPendingInputSnapshotOperation(user.id);
+        if (pendingId) {
+          setPendingSnapshotOperationId(pendingId);
+          setNotice(
+            zh
+              ? "发现未对账的输入快照操作；不会自动重试。请显式查询原操作 ID。"
+              : "An unresolved input snapshot operation was restored; no automatic retry will occur. Reconcile the original operation ID explicitly.",
+          );
+        }
+      } catch {
+        setWriteBlocked(true);
+        setError(
+          zh
+            ? "本地待处理操作记录不可用；已阻止新的快照写入。"
+            : "The local pending-operation journal is unavailable; new snapshot writes are blocked.",
+        );
+      }
+    }
     return () => {
       lifecycle.current++;
     };
-  }, []);
+  }, [user?.id, zh]);
 
   function revoke() {
     setConfirmed(false);
@@ -107,6 +182,11 @@ export function EvaluationPlanPanel({
   function resetSelection() {
     setRequestId("");
     setDatasetId("");
+    setInputSnapshots([]);
+    setInputRevisionId("");
+    setReferenceSets([]);
+    setReferenceSetId("");
+    setReferenceRequired(false);
     setVersions([]);
     setPlans([]);
     setVersionsLoaded(false);
@@ -148,6 +228,146 @@ export function EvaluationPlanPanel({
     setVersionsLoaded(true);
     setWriteBlocked(false);
   }
+  async function loadSnapshotChoices(datasetKey: string, token: number) {
+    setInputSnapshots([]);
+    setInputRevisionId("");
+    setReferenceSets([]);
+    setReferenceSetId("");
+    setReferenceRequired(false);
+    if (!datasetKey) return;
+    const result = await listInputSnapshots(projectId, datasetKey);
+    if (token !== epoch.current) return;
+    setInputSnapshots(result.input_revisions);
+  }
+
+  async function chooseInputRevision(id: string) {
+    setInputRevisionId(id);
+    setReferenceSets([]);
+    setReferenceSetId("");
+    setReferenceRequired(false);
+    revoke();
+    if (!id) return;
+    void operate(async (token) => {
+      const result = await listReferenceSets(projectId, id);
+      if (token !== epoch.current) return;
+      setReferenceSets(result.reference_sets);
+    });
+  }
+
+  async function createInputSnapshot() {
+    if (!user?.id || !selectedDataset?.content_hash || writeBlocked) return;
+    void operate(async (token) => {
+      if (pendingSnapshotOperationId)
+        throw new Error("Reconcile the existing snapshot operation first");
+      const response = await evaluationApi<{
+        samples: Array<{
+          sample_id: string;
+          input: string;
+          source_ref: string;
+          slice_tag: string;
+        }>;
+      }>(
+        `${base}/datasets/${encodeURIComponent(selectedDataset.id)}/samples`,
+        undefined,
+        "GET",
+        1_048_576,
+      );
+      const inputHash = await inputSnapshotHash(response.samples);
+      const operationId = crypto.randomUUID();
+      persistPendingInputSnapshotOperation(user.id, operationId);
+      setPendingSnapshotOperationId(operationId);
+      setPendingSnapshotDatasetId(selectedDataset.id);
+      const created = await freezeInputSnapshot(
+        projectId,
+        selectedDataset.id,
+        selectedDataset.revision,
+        inputHash,
+        operationId,
+      );
+      clearPendingInputSnapshotOperation(user.id, operationId);
+      if (token !== epoch.current) return;
+      setPendingSnapshotOperationId(null);
+      setPendingSnapshotDatasetId(null);
+      setWriteBlocked(false);
+      const choices = await listInputSnapshots(projectId, selectedDataset.id);
+      if (token !== epoch.current) return;
+      setInputSnapshots(choices.input_revisions);
+      setInputRevisionId(created.input_revision.id);
+      setReferenceSets([]);
+      setReferenceSetId("");
+      revoke();
+      setNotice(
+        zh
+          ? "输入快照已固定；后续草稿编辑不会改变该 revision。"
+          : "Input snapshot pinned; later draft edits cannot change this revision.",
+      );
+    }, true);
+  }
+
+  async function reconcileInputSnapshot() {
+    if (!user?.id || !pendingSnapshotOperationId) return;
+    void operate(async (token) => {
+      const result = await getReferenceOperation(
+        projectId,
+        pendingSnapshotOperationId,
+      );
+      if (token !== epoch.current) return;
+      if (result.status === "unresolved") {
+        setWriteBlocked(true);
+        setNotice(
+          zh
+            ? "操作仍未解决；不得重试或换新 ID。"
+            : "The operation remains unresolved; do not retry or replace its ID.",
+        );
+        return;
+      }
+      if (
+        result.status === "committed" &&
+        result.operation?.operation_kind === "input_snapshot_freeze"
+      ) {
+        const datasetKey = pendingSnapshotDatasetId ?? selectedDataset?.id;
+        if (!datasetKey)
+          throw new Error("Select the original dataset to reconcile");
+        const choices = await listInputSnapshots(projectId, datasetKey);
+        const found = choices.input_revisions.find(
+          (item) =>
+            item.id === result.operation?.resource_id &&
+            item.operation_id === pendingSnapshotOperationId,
+        );
+        if (!found)
+          throw new Error(
+            "Snapshot receipt does not match the original operation",
+          );
+        setInputSnapshots(choices.input_revisions);
+        setDatasetId(datasetKey);
+        setInputRevisionId(found.id);
+        clearPendingInputSnapshotOperation(user.id, pendingSnapshotOperationId);
+        setPendingSnapshotOperationId(null);
+        setPendingSnapshotDatasetId(null);
+        setWriteBlocked(false);
+        setNotice(
+          zh
+            ? "原操作确认已提交，未重发写入。"
+            : "The original operation is confirmed committed; nothing was resent.",
+        );
+        return;
+      }
+      if (result.status === "unknown") {
+        clearPendingInputSnapshotOperation(user.id, pendingSnapshotOperationId);
+        setPendingSnapshotOperationId(null);
+        setPendingSnapshotDatasetId(null);
+        setWriteBlocked(false);
+        setNotice(
+          zh
+            ? "原操作 ID 未找到。不会自动重试；检查来源后可显式开始新操作。"
+            : "No receipt exists for the original ID. Nothing is retried; inspect the source before explicitly starting a new operation.",
+        );
+        return;
+      }
+      throw new Error("Operation kind mismatch");
+    });
+  }
+
   const t = (en: string, cn: string) => (zh ? cn : en);
   return (
     <section
@@ -277,23 +497,157 @@ export function EvaluationPlanPanel({
               className={selectStyle}
               value={datasetId}
               onChange={(e) => {
-                setDatasetId(e.target.value);
+                const nextId = e.target.value;
+                setDatasetId(nextId);
+                setInputRevisionId("");
+                setReferenceSets([]);
+                setReferenceSetId("");
+                setReferenceRequired(false);
                 revoke();
+                void operate((token) => loadSnapshotChoices(nextId, token));
               }}
             >
               <option value="">
-                {t("Select a frozen dataset", "选择已冻结数据集")}
+                {t(
+                  "Select dataset (v1 frozen or v2 snapshot)",
+                  "选择数据集（v1 已冻结或 v2 快照）",
+                )}
               </option>
               {datasets
-                .filter((row) => row.status === "frozen")
+                .filter(
+                  (row) => Boolean(row.content_hash) && row.sample_count > 0,
+                )
                 .map((row) => (
                   <option key={row.id} value={row.id}>
-                    {row.name} · r{row.revision} · {row.purpose} ·{" "}
-                    {row.sample_count}
+                    {row.name} · {row.status} · r{row.revision} · {row.purpose}{" "}
+                    · {row.sample_count}
                   </option>
                 ))}
             </select>
           </label>
+          {selectedDataset && (
+            <div className="space-y-3 rounded-lg border p-3 md:col-span-2">
+              <p className="text-sm font-medium">
+                {t("Immutable input snapshot (v2)", "不可变输入快照（v2）")}
+              </p>
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "The input snapshot excludes reference answers. Creating it is explicit and permanently pins the input cases.",
+                  "输入快照不含参考答案。创建需要明确操作，并永久固定输入样本。",
+                )}
+              </p>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="grid min-w-56 gap-1 text-xs">
+                  {t("Pinned input revision", "固定输入版本")}
+                  <select
+                    className={selectStyle}
+                    value={inputRevisionId}
+                    onChange={(e) => void chooseInputRevision(e.target.value)}
+                  >
+                    <option value="">
+                      {t("Use legacy v1 only when frozen", "仅已冻结时使用 v1")}
+                    </option>
+                    {inputSnapshots.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        r{item.revision} · {item.input_hash.slice(0, 12)}… ·{" "}
+                        {item.sample_count}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={
+                    busy ||
+                    writeBlocked ||
+                    Boolean(pendingSnapshotOperationId) ||
+                    !selectedDataset.content_hash
+                  }
+                  onClick={() => void createInputSnapshot()}
+                >
+                  {t("Create snapshot", "创建快照")}
+                </Button>
+              </div>
+              {pendingSnapshotOperationId && (
+                <div
+                  className="flex flex-wrap items-center gap-2"
+                  role="status"
+                >
+                  <span className="text-xs break-all">
+                    {t("Unresolved operation", "未对账操作")}:{" "}
+                    {pendingSnapshotOperationId}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void reconcileInputSnapshot()}
+                  >
+                    {t("Reconcile exact ID", "对账原 ID")}
+                  </Button>
+                </div>
+              )}
+              {inputRevision && (
+                <div className="space-y-2 border-t pt-3">
+                  <p className="text-xs break-all">
+                    {t("Input hash", "输入 hash")}: {inputRevision.input_hash}
+                  </p>
+                  <label className="grid max-w-md gap-1 text-xs">
+                    {t(
+                      "Reference-set snapshot (optional)",
+                      "参考答案集合快照（可选）",
+                    )}
+                    <select
+                      className={selectStyle}
+                      value={referenceSetId}
+                      onChange={(e) => {
+                        setReferenceSetId(e.target.value);
+                        setReferenceRequired(false);
+                        revoke();
+                      }}
+                    >
+                      <option value="">
+                        {t("No reference metrics", "不使用参考答案指标")}
+                      </option>
+                      {referenceSets.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          r{item.revision} ·{" "}
+                          {item.reference_set_hash.slice(0, 12)}… ·{" "}
+                          {item.item_count}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {referenceSet && (
+                    <>
+                      <p className="text-xs">
+                        {referenceSet.items
+                          .map((item) => `${item.sample_id}:${item.status}`)
+                          .join(" · ")}
+                      </p>
+                      <label className="flex items-start gap-2 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={referenceRequired}
+                          onChange={(e) => {
+                            setReferenceRequired(e.target.checked);
+                            revoke();
+                          }}
+                        />
+                        <span>
+                          {t(
+                            "Require current approved references",
+                            "要求参考答案仍为已批准",
+                          )}
+                        </span>
+                      </label>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           <label className="block space-y-1 text-sm">
             <span>{t("Plan version label", "计划版本名称")}</span>
             <Input
@@ -551,7 +905,7 @@ export function EvaluationPlanPanel({
           </span>
         </label>
         <Button
-          disabled={!preview || !confirmed || writeBlocked}
+          disabled={busy || !preview || !confirmed || writeBlocked}
           onClick={() => {
             if (!confirmed || writeBlocked || !preview) return;
             const payload = buildPlanPayload(
@@ -561,6 +915,7 @@ export function EvaluationPlanPanel({
               request,
               dataset,
               confirmed,
+              snapshotBinding,
             );
             void operate(async (token) => {
               const saved = await evaluationApi<FrozenPlan>(

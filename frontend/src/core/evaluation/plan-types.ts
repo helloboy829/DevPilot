@@ -12,7 +12,15 @@ export interface EffectivenessCriteria {
   version_label: string;
   min_pass_rate_bps: number;
 }
-export interface PlanCreate {
+export interface PlanSnapshotBinding {
+  input_revision_id: string;
+  input_hash: string;
+  reference_set_id?: string;
+  reference_set_revision?: number;
+  reference_set_hash?: string;
+  reference_required?: boolean;
+}
+export interface PlanCreate extends Partial<PlanSnapshotBinding> {
   acceptance_criteria?: EffectivenessCriteria;
   version_label: string;
   request_version_id: string;
@@ -39,7 +47,13 @@ export interface FrozenPlan {
   scope: "frozen_definition_only";
   definition_hash: string;
   definition: Omit<PlanCreate, "confirmed"> & {
-    schema: "qa-json-plan.v1" | "qa-json-plan.v2";
+    schema:
+      | "qa-json-plan.v1"
+      | "qa-json-plan.v2"
+      | "qa-json-plan.v3"
+      | "qa-json-plan.v4";
+    input_snapshot_schema_version?: "qa-input-snapshot.v2";
+    reference_set_schema_version?: "qa-reference-set.v2";
     scope: "frozen_definition_only";
     project_id: string;
     component_id: string;

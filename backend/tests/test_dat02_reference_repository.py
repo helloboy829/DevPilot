@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.evaluation import tables as t
 from app.evaluation.datasets import DatasetImport, SourceDeclaration, parse_samples
-from app.evaluation.material_candidate_store import CandidateArtifactBinding, MaterialCandidateArtifactStore
+from app.evaluation.material_candidate_store import CandidateArtifactBinding, CandidateArtifactStoreError, MaterialCandidateArtifactStore
 from app.evaluation.reference_repository import ReferenceRepository
 from app.evaluation.references import ReferenceContentInput, ReferenceSourceDTO, input_snapshot_hash
 from app.evaluation.repository import Conflict, EvaluationRepository, NotFound
@@ -153,7 +153,10 @@ async def test_reference_sets_pin_exact_revision_and_revocation_blocks_rebuild(r
     repository, sessions, _store, project, _dataset, input_revision = reference_env
     candidate = await repository.create_reference_candidate("owner", project["id"], input_revision["id"], "q1", operation_id(), ReferenceContentInput(plain_text="Answer one"), reference_source())
     await repository.record_reference_decision("owner", project["id"], candidate.id, 0, "approved", "synthetic approval", operation_id())
-    initial_set = await repository.build_reference_set("owner", project["id"], input_revision["id"], ("q1", "q2"), operation_id())
+    set_operation_id = operation_id()
+    initial_set = await repository.build_reference_set("owner", project["id"], input_revision["id"], ("q1", "q2"), set_operation_id)
+    replayed_set = await repository.build_reference_set("owner", project["id"], input_revision["id"], ("q1", "q2"), set_operation_id)
+    assert replayed_set.id == initial_set.id
     assert initial_set.item_count == 2
     assert {item.sample_id: item.status for item in initial_set.items} == {"q1": "approved", "q2": "not_provided"}
 
@@ -256,8 +259,89 @@ async def test_operation_receipt_is_read_only_and_operation_ids_are_global(refer
         await repository.record_reference_decision("owner", project["id"], candidate.id, 0, "approved", "reuse forbidden across operation kinds", create_operation)
     async with sessions() as session:
         operation_rows = (await session.execute(select(t.evaluation_dat02_operations).where(t.evaluation_dat02_operations.c.operation_id == create_operation))).mappings().all()
+        claim_rows = (await session.execute(select(t.evaluation_dat02_operation_claims).where(t.evaluation_dat02_operation_claims.c.operation_id == create_operation))).mappings().all()
         assert len(operation_rows) == 1
+        assert len(claim_rows) == 1
         assert operation_rows[0]["operation_kind"] == "candidate_create"
+        assert claim_rows[0]["resource_id"] == candidate.id
+        assert claim_rows[0]["request_sha256"] == operation_rows[0]["request_sha256"]
+
+
+@pytest.mark.asyncio
+async def test_exact_create_and_decision_retries_reconcile_without_rewriting(reference_env):
+    repository, sessions, _store, project, _dataset, input_revision = reference_env
+    create_op = operation_id()
+    create_args = ("owner", project["id"], input_revision["id"], "q1", create_op, ReferenceContentInput(plain_text="Exact immutable answer"), reference_source())
+    original = await repository.create_reference_candidate(*create_args)
+    replay = await repository.create_reference_candidate(*create_args)
+    assert replay.id == original.id
+    with pytest.raises(Conflict):
+        await repository.create_reference_candidate("owner", project["id"], input_revision["id"], "q1", create_op, ReferenceContentInput(plain_text="Different answer"), reference_source())
+
+    decision_op = operation_id()
+    first = await repository.record_reference_decision("owner", project["id"], original.id, 0, "approved", "exact approval reason", decision_op)
+    replay_decision = await repository.record_reference_decision("owner", project["id"], original.id, 0, "approved", "exact approval reason", decision_op)
+    assert replay_decision.id == first.id
+    with pytest.raises(Conflict):
+        await repository.record_reference_decision("owner", project["id"], original.id, 0, "approved", "different reason", decision_op)
+    async with sessions() as session:
+        decision_count = len((await session.execute(select(t.evaluation_reference_decisions).where(t.evaluation_reference_decisions.c.reference_revision_id == original.id))).all())
+        assert decision_count == 1
+
+
+@pytest.mark.asyncio
+async def test_reveal_replay_never_rediscloses_body_and_receipt_fences_payload(reference_env):
+    repository, sessions, _store, project, _dataset, input_revision = reference_env
+    candidate = await repository.create_reference_candidate("owner", project["id"], input_revision["id"], "q1", operation_id(), ReferenceContentInput(plain_text="One-time answer"), reference_source())
+    reveal_op = operation_id()
+    assert await repository.read_reference_body("owner", project["id"], candidate.id, "reference_review", reveal_op) == "One-time answer"
+    with pytest.raises(Conflict):
+        await repository.read_reference_body("owner", project["id"], candidate.id, "reference_review", reveal_op)
+    receipt = await repository.get_operation_receipt("owner", project["id"], reveal_op)
+    assert receipt is not None and receipt.operation_kind == "body_reveal" and receipt.outcome == "allowed"
+    with pytest.raises(Conflict):
+        await repository.read_reference_body("owner", project["id"], candidate.id, "manual_assessment", reveal_op)
+    async with sessions() as session:
+        audits = (await session.execute(select(t.evaluation_reference_access_audit).where(t.evaluation_reference_access_audit.c.operation_id == reveal_op))).all()
+        assert len(audits) == 1
+
+
+@pytest.mark.asyncio
+async def test_uncertain_candidate_artifact_write_claim_is_read_only_and_never_replayed(reference_env, monkeypatch):
+    repository, _sessions, store, project, _dataset, input_revision = reference_env
+    original_write = store.write
+    writes = 0
+
+    def publish_then_raise(artifact_id, payload, binding):
+        nonlocal writes
+        writes += 1
+        original_write(artifact_id, payload, binding)
+        raise CandidateArtifactStoreError("synthetic lost acknowledgement")
+
+    monkeypatch.setattr(store, "write", publish_then_raise)
+    op_id = operation_id()
+    args = (
+        "owner",
+        project["id"],
+        input_revision["id"],
+        "q1",
+        op_id,
+        ReferenceContentInput(plain_text="Never replay after uncertain publish"),
+        reference_source(),
+    )
+    with pytest.raises(Conflict):
+        await repository.create_reference_candidate(*args)
+    unresolved = await repository.get_operation_receipt("owner", project["id"], op_id)
+    assert unresolved is not None and unresolved.outcome == "unresolved"
+    assert unresolved.operation_kind == "candidate_create"
+    with pytest.raises(Conflict):
+        await repository.create_reference_candidate(*args)
+    from app.evaluation.repository import EvaluationRepository
+
+    with pytest.raises(Conflict):
+        await EvaluationRepository(repository.sf).freeze_input_snapshot("owner", project["id"], _dataset["id"], input_revision["revision"], input_revision["input_hash"], op_id)
+    assert writes == 1
+    assert await repository.get_operation_receipt("owner", project["id"], op_id) == unresolved
 
 
 @pytest.mark.asyncio
