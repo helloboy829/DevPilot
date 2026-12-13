@@ -334,7 +334,7 @@
 
 - [ ] **Step 1: Add failing unit/DOM/browser tests.**
 
-  Frontend unit tests now cover v1/v2 status choices, v2 plan binding, canonical input-snapshot hashing and exact-ID pending-operation journal behavior. Plan-panel DOM tests cover explicit input snapshot creation and plan binding, candidate creation, metadata-only ordinary rendering, explicit audited reveal/close, approval, reference-set freezing and current-status revocation gating. Revoked historical results/body concealment is exercised in existing result projections. Reference-operation unknown-write exact-ID reconciliation and no-replay behavior now have a DOM regression; replacement candidate flow still needs a focused DOM regression.
+  Frontend unit tests now cover v1/v2 status choices, v2 plan binding, canonical input-snapshot hashing and exact-ID pending-operation journal behavior. Plan-panel DOM tests cover explicit input snapshot creation and plan binding, candidate creation, metadata-only ordinary rendering, explicit audited reveal/close, approval, reference-set freezing and current-status revocation gating. Revoked historical results/body concealment is exercised in existing result projections. Reference-operation unknown-write exact-ID reconciliation and no-replay behavior now have a DOM regression; candidate replacement has a DOM regression for fresh revision creation with no approval carryover.
 
 - [ ] **Step 2: Run frontend focused tests to verify failures.**
 

@@ -155,13 +155,13 @@ beforeEach(() => {
             {
               sample_id: "q1",
               status: "approved",
-              reference_revision_id: "ref-r1",
-              content_sha256: "d".repeat(64),
+              reference_revision_id: state.reference?.id ?? "ref-r1",
+              content_sha256: state.reference?.content_sha256 ?? "d".repeat(64),
             },
             {
               sample_id: "q2",
               status: "approved",
-              reference_revision_id: "ref-r2",
+              reference_revision_id: "ref-q2",
               content_sha256: "a".repeat(64),
             },
           ],
@@ -203,7 +203,7 @@ beforeEach(() => {
             },
           ],
         };
-      if (route.endsWith("/ref-r1/decisions") && payload && state.reference) {
+      if (route.endsWith("/decisions") && payload && state.reference) {
         state.reference = {
           ...state.reference,
           status: payload.decision,
@@ -232,13 +232,13 @@ beforeEach(() => {
             {
               sample_id: "q1",
               status: "approved",
-              reference_revision_id: "ref-r1",
-              content_sha256: "d".repeat(64),
+              reference_revision_id: state.reference?.id ?? "ref-r1",
+              content_sha256: state.reference?.content_sha256 ?? "d".repeat(64),
             },
             {
               sample_id: "q2",
               status: "approved",
-              reference_revision_id: "ref-r2",
+              reference_revision_id: "ref-q2",
               content_sha256: "a".repeat(64),
             },
           ],
@@ -250,6 +250,25 @@ beforeEach(() => {
           operation: {
             operation_id: payload.operation_id,
             operation_kind: "reference_set_create",
+            outcome: "committed",
+          },
+        };
+      }
+      if (route.endsWith("/ref-r1/revisions") && payload) {
+        state.referencePayload = payload;
+        state.reference = {
+          ...state.reference!,
+          id: "ref-r3",
+          revision: 2,
+          status: "candidate",
+          content_sha256: "9".repeat(64),
+          decision_revision: 0,
+        };
+        return {
+          reference: state.reference,
+          operation: {
+            operation_id: payload.operation_id,
+            operation_kind: "candidate_replace",
             outcome: "committed",
           },
         };
@@ -422,11 +441,28 @@ it("creates a reference candidate explicitly and reveals its body only after aud
     screen.getByRole("button", { name: "Close revealed answer" }),
   );
   expect(screen.queryByText("PRIVATE_ANSWER_BODY")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Candidate reference answer"), {
+    target: { value: "UPDATED_PRIVATE_ANSWER" },
+  });
+  fireEvent.click(
+    screen.getAllByRole("button", { name: "Create replacement candidate" })[0]!,
+  );
+  await screen.findByText(/q1 · r2 · candidate/);
+  expect(
+    state.api.mock.calls.some(
+      ([route, payload]) =>
+        String(route).endsWith("/ref-r1/revisions") &&
+        payload?.expected_previous_revision === 1 &&
+        (payload?.content as { plain_text?: string } | undefined)
+          ?.plain_text === "UPDATED_PRIVATE_ANSWER",
+    ),
+  ).toBe(true);
+  expect(screen.queryByText("UPDATED_PRIVATE_ANSWER")).toBeNull();
   fireEvent.change(screen.getByLabelText("Decision reason"), {
     target: { value: "Synthetic independent review" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Approve" }));
-  await screen.findByText(/q1 · r1 · approved/);
+  await screen.findByText(/q1 · r2 · approved/);
   fireEvent.click(
     screen.getByRole("button", { name: "Freeze reference-set snapshot" }),
   );
@@ -440,7 +476,7 @@ it("creates a reference candidate explicitly and reveals its body only after aud
     }),
   );
   fireEvent.click(screen.getAllByRole("button", { name: "Revoke" })[0]!);
-  await screen.findByText(/q1 · r1 · revoked/);
+  await screen.findByText(/q1 · r2 · revoked/);
   expect(screen.getByRole("alert").textContent).toMatch(
     /no longer has current approved references/,
   );
