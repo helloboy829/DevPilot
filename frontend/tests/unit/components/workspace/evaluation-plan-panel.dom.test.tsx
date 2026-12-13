@@ -298,8 +298,11 @@ beforeEach(() => {
           },
         };
       }
-      if (route.endsWith("/ref-r1/reveal"))
-        return { reference_revision_id: "ref-r1", body: "PRIVATE_ANSWER_BODY" };
+      if (route.endsWith("/reveal"))
+        return {
+          reference_revision_id: route.split("/").at(-2),
+          body: "PRIVATE_ANSWER_BODY",
+        };
       if (route.endsWith("/request-versions"))
         return { request_versions: [request] };
       if (route.endsWith("/plans"))
@@ -467,6 +470,10 @@ it("creates a reference candidate explicitly and reveals its body only after aud
     screen.getByRole("button", { name: "Freeze reference-set snapshot" }),
   );
   await screen.findByRole("option", { name: /f{12}/ });
+  fireEvent.click(
+    screen.getAllByRole("button", { name: "Audited reveal" })[0]!,
+  );
+  expect(await screen.findByText("PRIVATE_ANSWER_BODY")).toBeTruthy();
   fireEvent.change(screen.getByLabelText("Reference-set snapshot (optional)"), {
     target: { value: "refs-r1" },
   });
@@ -477,6 +484,9 @@ it("creates a reference candidate explicitly and reveals its body only after aud
   );
   fireEvent.click(screen.getAllByRole("button", { name: "Revoke" })[0]!);
   await screen.findByText(/q1 · r2 · revoked/);
+  await waitFor(() =>
+    expect(screen.queryByText("PRIVATE_ANSWER_BODY")).toBeNull(),
+  );
   expect(screen.getByRole("alert").textContent).toMatch(
     /no longer has current approved references/,
   );
@@ -623,6 +633,72 @@ it("reconciles a reference candidate by its original operation ID without replay
     ),
   ).toBe(true);
   expect(await screen.findByText(/q1 · r1 · candidate/)).toBeTruthy();
+});
+
+it("reconciles an uncertain audited reveal without replaying or displaying its body", async () => {
+  render(<EvaluationPlanPanel projectId="p1" zh={false} />);
+  await ready();
+  fireEvent.change(
+    screen.getByRole("combobox", { name: "QA dataset version" }),
+    {
+      target: { value: "d2" },
+    },
+  );
+  await waitFor(() =>
+    expect(state.api).toHaveBeenCalledWith(
+      expect.stringContaining("/datasets/d2/input-revisions"),
+      undefined,
+      "GET",
+      65536,
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Create snapshot" }));
+  await screen.findByRole("heading", { name: "Reference lifecycle" });
+  const original = state.api.getMockImplementation()!;
+  state.api.mockImplementation(
+    async (route: string, payload?: Record<string, unknown>) => {
+      if (route.endsWith("/reveal") && payload)
+        throw new Error("Lost reveal response");
+      if (route.includes("/reference-operations/")) {
+        const operationId = route.split("/").at(-1)!;
+        return {
+          status: "committed",
+          operation: {
+            operation_id: operationId,
+            operation_kind: "body_reveal",
+            resource_id: "ref-r1",
+            outcome: "allowed",
+          },
+        };
+      }
+      return original(route, payload);
+    },
+  );
+  fireEvent.click(
+    screen.getAllByRole("button", { name: "Audited reveal" })[0]!,
+  );
+  await screen.findByRole("alert");
+  const journal = JSON.parse(
+    window.localStorage.getItem(
+      "devpilot.dat02.reference.pending.v1:account-1",
+    )!,
+  );
+  expect(journal.operation_id).toMatch(/^[0-9a-f-]{36}$/);
+  expect(journal.operation_kind).toBe("body_reveal");
+  expect(screen.queryByText("PRIVATE_ANSWER_BODY")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Reconcile exact ID" }));
+  await screen.findByText(/original operation is confirmed committed/);
+  expect(
+    window.localStorage.getItem(
+      "devpilot.dat02.reference.pending.v1:account-1",
+    ),
+  ).toBeNull();
+  expect(
+    state.api.mock.calls.filter(
+      ([route, payload]) => String(route).endsWith("/reveal") && payload,
+    ).length,
+  ).toBe(1);
+  expect(screen.queryByText("PRIVATE_ANSWER_BODY")).toBeNull();
 });
 
 it("performs no implicit reads, key requests, model calls or writes", () => {

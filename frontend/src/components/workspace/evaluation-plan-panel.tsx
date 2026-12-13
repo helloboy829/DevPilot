@@ -337,6 +337,15 @@ export function EvaluationPlanPanel({
     if (token !== epoch.current) return;
     setReferenceSets(sets.reference_sets);
     setReferenceMetadata(metadata.references);
+    setRevealedReference((current) =>
+      current &&
+      metadata.references.some(
+        (reference) =>
+          reference.id === current.id && reference.status === "revoked",
+      )
+        ? null
+        : current,
+    );
   }
 
   async function submitReferenceWrite(
@@ -503,17 +512,34 @@ export function EvaluationPlanPanel({
   }
 
   function revealBody(reference: ReferenceMetadata) {
-    if (!user?.id || reference.status === "revoked") return;
+    if (
+      !user?.id ||
+      reference.status === "revoked" ||
+      pendingReferenceOperation ||
+      writeBlocked
+    )
+      return;
     void operate(async (token) => {
-      const body = await revealReferenceBody(
+      const operation = {
+        operation_id: crypto.randomUUID(),
+        operation_kind: "body_reveal",
+      };
+      persistPendingReferenceOperation(user.id, operation);
+      setPendingReferenceOperation(operation);
+      const result = await revealReferenceBody(
         projectId,
         reference.id,
         "reference_review",
-        crypto.randomUUID(),
+        operation.operation_id,
       );
-      if (token === epoch.current)
-        setRevealedReference({ id: reference.id, body: body.body });
-    });
+      if (result.reference_revision_id !== reference.id)
+        throw new Error("Reference reveal receipt mismatch");
+      clearPendingReferenceOperation(user.id, operation);
+      if (token !== epoch.current) return;
+      setPendingReferenceOperation(null);
+      setWriteBlocked(false);
+      setRevealedReference({ id: reference.id, body: result.body });
+    }, true);
   }
 
   async function createInputSnapshot() {

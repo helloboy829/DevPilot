@@ -6,6 +6,7 @@ const KINDS = new Set([
   "candidate_replace",
   "decision",
   "reference_set_create",
+  "body_reveal",
 ]);
 export type PendingReferenceOperation = {
   operation_id: string;
