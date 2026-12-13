@@ -446,6 +446,101 @@ it("creates a reference candidate explicitly and reveals its body only after aud
   );
 });
 
+it("reconciles a reference candidate by its original operation ID without replay", async () => {
+  render(<EvaluationPlanPanel projectId="p1" zh={false} />);
+  await ready();
+  fireEvent.change(
+    screen.getByRole("combobox", { name: "QA dataset version" }),
+    {
+      target: { value: "d2" },
+    },
+  );
+  await waitFor(() =>
+    expect(state.api).toHaveBeenCalledWith(
+      expect.stringContaining("/datasets/d2/input-revisions"),
+      undefined,
+      "GET",
+      65536,
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Create snapshot" }));
+  await screen.findByRole("heading", { name: "Reference lifecycle" });
+  fireEvent.change(screen.getByLabelText("Candidate reference answer"), {
+    target: { value: "PRIVATE_UNCERTAIN_REFERENCE" },
+  });
+  const original = state.api.getMockImplementation()!;
+  state.api.mockImplementation(
+    async (route: string, payload?: Record<string, unknown>) => {
+      if (route.endsWith("/reference-revisions") && payload) {
+        state.referencePayload = payload;
+        state.reference = {
+          id: "ref-unknown-r1",
+          project_id: "p1",
+          input_revision_id: "input-r1",
+          sample_id: String(payload.sample_id),
+          revision: 1,
+          status: "candidate",
+          content_sha256: "d".repeat(64),
+          content_bytes: 32,
+          source_sha256: "e".repeat(64),
+          created_by: "account-1",
+          created_at: "2026-12-14T00:00:00Z",
+          decision_revision: 0,
+        };
+        throw new Error("Synthetic lost response");
+      }
+      if (
+        route.endsWith(
+          `/reference-operations/${String(state.referencePayload?.operation_id)}`,
+        )
+      ) {
+        return {
+          status: "committed",
+          operation: {
+            operation_id: state.referencePayload!.operation_id,
+            operation_kind: "candidate_create",
+            resource_id: "ref-unknown-r1",
+            outcome: "committed",
+          },
+        };
+      }
+      return original(route, payload);
+    },
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Create candidate revision" }),
+  );
+  await screen.findByRole("alert");
+  const journal = JSON.parse(
+    window.localStorage.getItem(
+      "devpilot.dat02.reference.pending.v1:account-1",
+    )!,
+  );
+  expect(journal.operation_id).toMatch(/^[0-9a-f-]{36}$/);
+  expect(journal.operation_kind).toBe("candidate_create");
+  expect(JSON.stringify(journal)).not.toContain("PRIVATE_UNCERTAIN_REFERENCE");
+  fireEvent.click(screen.getByRole("button", { name: "Reconcile exact ID" }));
+  await screen.findByText(/original operation is confirmed committed/);
+  expect(
+    window.localStorage.getItem(
+      "devpilot.dat02.reference.pending.v1:account-1",
+    ),
+  ).toBeNull();
+  expect(
+    state.api.mock.calls.filter(
+      ([route, body]) => String(route).endsWith("/reference-revisions") && body,
+    ).length,
+  ).toBe(1);
+  expect(
+    state.api.mock.calls.some(([route]) =>
+      String(route).endsWith(
+        `/reference-operations/${String(state.referencePayload?.operation_id)}`,
+      ),
+    ),
+  ).toBe(true);
+  expect(await screen.findByText(/q1 · r1 · candidate/)).toBeTruthy();
+});
+
 it("performs no implicit reads, key requests, model calls or writes", () => {
   render(<EvaluationPlanPanel projectId="p1" zh={false} />);
   expect(state.api).not.toHaveBeenCalled();
