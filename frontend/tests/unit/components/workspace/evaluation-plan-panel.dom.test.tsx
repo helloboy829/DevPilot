@@ -482,6 +482,48 @@ it("creates a reference candidate explicitly and reveals its body only after aud
   );
 });
 
+it("clears an audited reveal when the selected dataset changes", async () => {
+  render(<EvaluationPlanPanel projectId="p1" zh={false} />);
+  await ready();
+  fireEvent.change(
+    screen.getByRole("combobox", { name: "QA dataset version" }),
+    {
+      target: { value: "d2" },
+    },
+  );
+  await waitFor(() =>
+    expect(state.api).toHaveBeenCalledWith(
+      expect.stringContaining("/datasets/d2/input-revisions"),
+      undefined,
+      "GET",
+      65536,
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Create snapshot" }));
+  await screen.findByRole("heading", { name: "Reference lifecycle" });
+  fireEvent.change(screen.getByLabelText("Candidate reference answer"), {
+    target: { value: "PRIVATE_ANSWER_BODY" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Create candidate revision" }),
+  );
+  await screen.findByText(/q1 · r1 · candidate/);
+  fireEvent.click(
+    screen.getAllByRole("button", { name: "Audited reveal" })[0]!,
+  );
+  expect(await screen.findByText("PRIVATE_ANSWER_BODY")).toBeTruthy();
+  fireEvent.change(
+    screen.getByRole("combobox", { name: "QA dataset version" }),
+    {
+      target: { value: "d1" },
+    },
+  );
+  expect(screen.queryByText("PRIVATE_ANSWER_BODY")).toBeNull();
+  expect(
+    screen.queryByRole("region", { name: "Reference lifecycle" }),
+  ).toBeNull();
+});
+
 it("reconciles a reference candidate by its original operation ID without replay", async () => {
   render(<EvaluationPlanPanel projectId="p1" zh={false} />);
   await ready();
