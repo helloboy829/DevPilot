@@ -89,7 +89,7 @@ def review(case, **changes):
 async def test_v2_historical_case_pins_inputs_and_never_reveals_revoked_reference(captured, tmp_path):
     from uuid import uuid4
 
-    original, engine, project, legacy_plan, clock = captured[:5]
+    original, engine, project, legacy_plan, _legacy_run, _legacy_ticket, clock = captured
     # Build a distinct v2 plan/run using the same immutable request version.
     old_definition = legacy_plan["definition"]
     dataset = await original.create_dataset("owner", project, "V2 evidence", "acceptance", SourceDeclaration(label="Synthetic", reference="fixture:evidence", authorization_basis="Synthetic", attested=True))
@@ -130,6 +130,17 @@ async def test_v2_historical_case_pins_inputs_and_never_reveals_revoked_referenc
         response_artifact_store=ResponseArtifactStore(tmp_path / "qa-artifacts-v2", Fernet.generate_key()),
         clock_ms=lambda: clock["ms"],
     )
+    ticket = await repo.record_dispatch("owner", project, run["id"], 1, body_bytes=30)
+    await repo.record_request_capture(
+        "owner",
+        project,
+        run["id"],
+        ticket,
+        body_sha256=hashlib.sha256(b"SYNTHETIC_REQUEST").hexdigest(),
+        body_bytes=16,
+        contract_version="qa-json-request.v1",
+    )
+    await repo.record_attempt("owner", project, run["id"], ticket, observation())
     async with repo.sf() as session:
         snapshot = await repo._snapshot(session, "owner", project, run["id"], 1, include_owner_reviews=False)
     case = await asyncio.to_thread(repo._verify_snapshot, "owner", snapshot, repo._evidence_protection())
@@ -142,6 +153,10 @@ async def test_v2_historical_case_pins_inputs_and_never_reveals_revoked_referenc
     assert case["reference_status"] == "revoked"
     assert case["expected"] is None
     assert "SYNTHETIC_REVOKED_REFERENCE" not in str(case)
+    with pytest.raises(Conflict):
+        await repo.review_case("owner", project, run["id"], 1, review(case, decision="uncertain"))
+    async with repo.sf() as session:
+        assert not (await session.execute(select(t.case_reviews.c.revision).where(t.case_reviews.c.run_id == run["id"]))).all()
 
 
 @pytest.mark.asyncio

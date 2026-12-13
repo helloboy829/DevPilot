@@ -702,6 +702,9 @@ class EvidenceRepository(DispatchJournalRepository):
     async def review_case(self, owner, project_id, run_id, ordinal, payload: ReviewCreate):
         payload = ReviewCreate.model_validate(payload.model_dump())
         snapshot, case = await self._read_verified(owner, project_id, run_id, ordinal)
+        resolved = snapshot.get("resolved_snapshots")
+        if resolved is not None and resolved["reference_status_by_sample"].get(case["sample_id"]) == "revoked":
+            raise Conflict
         if (
             case["case_hash"] != payload.case_hash
             or case["review_revision"] != payload.expected_revision
