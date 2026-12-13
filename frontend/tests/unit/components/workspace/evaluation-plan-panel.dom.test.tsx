@@ -480,6 +480,12 @@ it("creates a reference candidate explicitly and reveals its body only after aud
   expect(screen.getByRole("alert").textContent).toMatch(
     /no longer has current approved references/,
   );
+  fireEvent.click(screen.getByRole("checkbox", { name: consent }));
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", {
+      name: "Freeze plan definition",
+    }).disabled,
+  ).toBe(true);
 });
 
 it("clears an audited reveal when the selected dataset changes", async () => {

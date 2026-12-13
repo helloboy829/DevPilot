@@ -307,7 +307,7 @@
   ```powershell
   cd backend
   $env:PYTHONPATH='.'
-  uv run pytest tests/test_dat02_consumer_gates.py tests/test_qa_evidence.py tests/test_qa_results_router.py tests/test_performance_run_ledger.py tests/test_evaluation_registry.py -q --tb=short
+  uv run pytest tests/test_evaluation_plans.py tests/test_performance_scenario_repository.py tests/test_dispatch_journal.py tests/test_qa_execution.py tests/test_qa_results.py tests/test_qa_evidence.py tests/test_authorized_qa_exports.py tests/test_qa_acceptance_criteria.py tests/test_evaluation_registry_router.py tests/test_evaluation_datasets.py -k v2 -q --tb=short
   ```
   Initial TDD reds observed: v2 scenario creation failed on the mutable draft gate; journal run creation failed on the same legacy-only check; historical result lookup failed because it required a still-frozen source dataset. These tests failed before their consumer patches.
 
@@ -317,7 +317,7 @@
 
 - [ ] **Step 4: Run adjacent suites and commit.**
 
-  Earlier focused migration/recovery/plan/reference/router/registry/export/performance/results/evidence bundle: **272 passed / 1 skipped** (PostgreSQL parity skipped because `TEST_POSTGRES_URI` is absent). Six v2-specific consumer regressions: **6 passed**. On 2026-12-13, Task 2/3/4 focused tests passed **49 passed / 1 skipped** and the updated registry/migration slice passed **23 passed / 1 skipped** after restoring the additive registry binding table. The broader Windows consumer rerun is in progress; the previous run exposed 27 failures, including Windows directory-fsync limitations and the temporarily missing registry metadata table, which has since been restored. Linux exact-SHA CI remains required before claiming full consumer acceptance.
+  Earlier focused migration/recovery/plan/reference/router/registry/export/performance/results/evidence bundle: **272 passed / 1 skipped** (PostgreSQL parity skipped because `TEST_POSTGRES_URI` is absent). Six v2-specific consumer regressions: **6 passed**. On 2026-12-13, Task 2/3/4 focused tests passed **49 passed / 1 skipped** and the updated registry/migration slice passed **23 passed / 1 skipped** after restoring the additive registry binding table. The refreshed Windows v2 consumer selection above completed **11 passed / 1 failed**: the sole failure was `test_v2_criteria_survive_separate_admission_worker_and_human_review`, blocked in this Windows host by the existing directory-fsync durability check. It is a platform limitation, not a pass. The earlier broad Windows bundle also exposed legacy execution/evidence fsync failures; Linux exact-SHA CI remains required for full consumer acceptance.
 
 ## Task 7: Add Frontend Status, Plan Binding, and Reveal Boundaries
 
