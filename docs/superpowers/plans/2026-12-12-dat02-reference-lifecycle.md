@@ -286,7 +286,7 @@
 - Modify: `backend/app/evaluation/registry_repository.py`
 - Modify: `backend/app/evaluation/authorized_exports.py`
 - Modify: `backend/app/evaluation/registry_repository.py` and `backend/app/evaluation/registry.py` for inventory-only v2 snapshot binding via a new append-only child table; retain legacy submission table schema and v1 hash behavior unchanged.
-- Test: `backend/tests/test_dat02_consumer_gates.py` plus existing consumer suites.
+- Test: Add v2 consumer regressions to existing domain files: `backend/tests/test_evaluation_plans.py`, `test_performance_scenario_repository.py`, `test_performance_run_repository.py`, `test_dispatch_journal.py`, `test_qa_execution.py`, `test_qa_results.py`, `test_qa_evidence.py`, and `test_authorized_qa_exports.py`; cover registry inventory v2 in `test_evaluation_registry_router.py`. No standalone `test_dat02_consumer_gates.py` is created.
 
 **Interfaces:**
 - Add one shared validator such as `resolve_plan_snapshots(session, owner, project_id, plan) -> {input_snapshot, reference_set_or_none}`; every consumer calls it before loading reference body.
