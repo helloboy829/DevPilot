@@ -2,6 +2,8 @@
 
 日期：2026-11-08。本文只包含产品设计与工程合成测试，不包含客户场景名、历史业务指标、客户材料或密钥。
 
+> **DAT-02 v2 blind-review candidate behavior (2026-12-14; not merged/deployed):** The v1 review-case contract below remains compatible and may expose its legacy `expected` field under its existing authorization. For a v2 dual-snapshot run, the owner-scoped case-open projection omits both reference lifecycle status and reference body (the backend keeps current status only in its internal verified snapshot for revocation/review gates). An approved reference body is available only through the separate explicitly audited reference-review reveal action; revocation permanently denies it, including history. PR #11 remains draft; this note describes candidate source, not current deployment. See the [approved reference lifecycle spec](superpowers/specs/2026-12-12-dat02-reference-lifecycle-design.md) and [candidate verification status](DevPilot_Delivery_Status.md).
+
 ## 本轮范围与操作路径
 
 在 **项目与数据 → 选择项目 → 人工结果复核** 中，先显式加载运行元数据，再选择组件 / 冻结计划 / 运行，加载样本列表，最后点击单条样本读取敏感内容。组件名、计划版本、样本 ID、输入 Q、实际 A、参考答案、来源、数据分层和技术状态同屏展示。复核者填写理由，选择“通过 / 不通过 / 待确认”，确认后追加一个人工决策版本。每条最多 100 个版本，旧版本不被 API 覆盖或删除。
