@@ -98,12 +98,18 @@ async def test_input_snapshot_api_freezes_and_reconciles_original_operation(api)
 
 
 @pytest.mark.asyncio
-async def test_input_snapshot_sample_index_exposes_only_ids_for_reference_authoring(api):
-    client, _app, _owner, _project, input_revision, base = api
-    response = await client.get(f"{base}/input-revisions/{input_revision['id']}/samples")
+async def test_input_snapshot_sample_index_exposes_only_owner_scoped_ids_for_reference_authoring(api):
+    client, app, _owner, _project, input_revision, base = api
+    path = f"{base}/input-revisions/{input_revision['id']}/samples"
+    response = await client.get(path)
     assert response.status_code == 200
     assert response.json() == {"sample_ids": ["q1"]}
     assert "Question" not in response.text and "expected" not in response.text
+
+    app.state.actor = 202
+    cross_owner = await client.get(path)
+    assert cross_owner.status_code == 404
+    assert "q1" not in cross_owner.text
 
 
 def candidate_payload(input_revision_id: str, op_id: str | None = None, text: str = "SYNTHETIC_PRIVATE_REFERENCE"):
