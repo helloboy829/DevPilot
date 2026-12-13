@@ -2,7 +2,7 @@
 
 ## 当前实现范围与待开发项（2026-11-19）
 
-[项目与 QA 数据最小闭环](DevPilot_QA数据最小闭环.md)已实现本人项目、来源/授权声明、严格 JSON/JSONL 导入、Q/预期/来源并排检查和确认冻结。当前已部署基线要求 expected 非空；未部署的 DAT-02 工作区候选已放宽为可省略或 null，并允许无 expected 用例进入授权执行，但尚未构成当前可用能力。项目外材料批次、附件理解、多组件候选、归档、质量治理和数据审核仍待开发。目标流程将输入用例与可选参考答案分层：无 expected 可执行并保留原生响应，也可按独立规则、rubric 或人工证据评估；缺少参考答案只使金标依赖指标不可用，不能自动 PASS。后续计划/执行代码已按 dataset ID、revision 和 hash 绑定冻结数据；具体目标见[评测数据构建与执行工作流](DevPilot_评测数据构建工作流.md)，不代表能力已交付。
+[项目与 QA 数据最小闭环](DevPilot_QA数据最小闭环.md)已实现项目、来源/授权声明、严格 JSON/JSONL 导入与传统 v1 冻结。已部署基线要求 expected 非空。DAT-02 的 reference lifecycle 与双快照现已在隔离候选分支 `codex/dat02-reference-contract` 实现：包含兼容 v1 hash、不可变 v2 input/reference revision、追加式审批/撤销、计划及主要消费者门禁、owner-scoped API 与显式审核/reveal UI；PR #11 仍为 draft，尚未合并/部署。Windows 与合成浏览器局部验证不代表 Linux/Python 3.12、PostgreSQL parity、完整 Actions 或用户验收，精确状态见[交付状态](DevPilot_Delivery_Status.md)与[实施计划](superpowers/plans/2026-12-12-dat02-reference-lifecycle.md)。项目外材料批次和 DAT-03B/03C 仍单独追踪。
 
 > 2026-11-06；**目标契约，待实现**。本文件为数据质量、计数、状态和通过判定的唯一规范；不得由 Prompt 或前端自行改写。
 
@@ -39,7 +39,7 @@
 
 ## 2. 数据记录与质量卡
 
-每条 case 至少：case_id、task_type、input、source_refs、origin(real/synthetic/benchmark)、split、slices、label_status、rubric_ref、sensitivity、content_hash；expected/reference 为可选的独立记录，reference_status 显式采用 not_provided / candidate / approved / rejected。用例审核状态与参考答案审核状态分开。
+每条 case 至少：case_id、task_type、input、source_refs、origin(real/synthetic/benchmark)、split、slices、label_status、rubric_ref、sensitivity、content_hash；expected/reference 为可选的独立记录。reference revision 的持久状态由 append-only decision 派生；reference-set item 的冻结状态为 not_provided / candidate / approved / rejected，当前授权投影可额外派生 revoked。用例审核状态与参考答案审核状态分开。
 label_status 采用 unreviewed / pending_review / approved / rejected；输入用例可在没有 expected 时用于请求和性能采集。冻结的效果评估项仍须冻结其判定依据；依赖 reference 的指标在 reference 缺失时为 UNAVAILABLE，不得按零分或 PASS 处理。
 
 Reference 生命周期与完整性：reference 是独立版本化对象。每次创建/替换正文都生成新 revision 和 canonical content hash；审批决定绑定该 revision/hash、审核人、时间和决定。正文变化必须回到 candidate，不能覆盖既有审核记录；撤销批准也作为新决定/事件追加。`not_provided` 不创建正文/hash；candidate、rejected 均不能供金标指标使用。历史数据迁移若无独立审批证据，不得把旧 expected 自动标为 approved。

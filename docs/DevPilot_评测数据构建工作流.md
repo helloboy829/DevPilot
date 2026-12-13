@@ -1,6 +1,6 @@
 # DevPilot 评测数据构建与执行工作流
 
-> **DAT-03 当前实现与交付边界（2026-12-12）**：DAT-03A 候选构建已随 PR #9 合并到 `main`，合并基线为 `98f6eb5c6019bdb7feed861c991854ef62e42369`；合并不代表部署或完整 DAT-03 验收。此前隔离分支的 Windows/Python 3.12 全量记录 `13,705 passed / 183 failed / 40 errors / 151 skipped / 11 deselected / 7 subtests`、Blocking IO `68 passed / 4 failed` 与前端 `1,499 passed` 是该历史快照的验证证据，不移用为合并 SHA 结果。当前 PR #8 同步提交 `ab68355d88be828a74ceaf4f791d82c31d19580f` 有 17/17 GitHub check runs success；该 PR 仍开放，结果不代表 DAT-03B 或全流程验收。DAT-03B 人工审核/单项目归档/显式冻结仍未实现，须先完成并批准 DAT-02 reference revision/hash/approval 合同及计划；DAT-03C provider 未授权。详细精确 SHA、Actions、部署边界见[交付状态](DevPilot_Delivery_Status.md)。
+> **DAT-03 当前实现与交付边界（2026-12-12）**：DAT-03A 候选构建已随 PR #9 合并到 `main`，合并基线为 `98f6eb5c6019bdb7feed861c991854ef62e42369`；合并不代表部署或完整 DAT-03 验收。此前隔离分支的 Windows/Python 3.12 全量记录 `13,705 passed / 183 failed / 40 errors / 151 skipped / 11 deselected / 7 subtests`、Blocking IO `68 passed / 4 failed` 与前端 `1,499 passed` 是该历史快照的验证证据，不移用为合并 SHA 结果。当前 PR #8 同步提交 `ab68355d88be828a74ceaf4f791d82c31d19580f` 有 17/17 GitHub check runs success；该 PR 仍开放，结果不代表 DAT-03B 或全流程验收。DAT-03B 人工审核/单项目归档/显式冻结仍未实现。DAT-02 reference revision/hash/approval 合同已获批准，并在独立候选分支实现；PR #11 仍为 draft，Linux/PostgreSQL parity、完整 CI、merge/deploy/user acceptance 未完成，不能将其视作当前可用能力。DAT-03C provider 未授权。详细精确 SHA、Actions、部署边界见[交付状态](DevPilot_Delivery_Status.md)。
 
 > 目标合同，分阶段实现。本段其余内容定义目标行为，不因隔离候选实现存在而成为已交付：项目外候选 → 显式单项目映射 → 人工审核/冻结 → 计划选择组件数据版本 → 受控调用与评估。当前源码/候选/验证/合并/部署事实以[交付状态](DevPilot_Delivery_Status.md)和[实现进度](DevPilot_实现进度与下一步.md)为准。
 
@@ -32,9 +32,9 @@
 
 候选输入、候选参考答案和正式参考答案分开保存。材料里的示例输出或 Agent 生成的答案都不能自动成为金标。没有参考答案的用例仍可构建；它可以用于请求执行、原生响应采集、性能测量，或依据已批准的 schema、规则、rubric 和人工判断评估。
 
-每条用例显式记录 reference_status：not_provided、candidate、approved 或 rejected。not_provided 是合法的数据状态，不等于样本无效；只有 reference_status=approved 的参考答案可供 reference 对比指标使用。用例本身的审核状态与参考答案状态分开管理。
+每个冻结 reference-set item 记录 not_provided、candidate、approved 或 rejected；当前 revocation 是叠加到历史 item 的派生状态，不回写快照。not_provided 是合法的数据状态，不等于样本无效；只有仍处于 approved 的精确 revision 可供 reference 对比指标使用。用例本身的审核状态与参考答案状态分开管理。
 
-Reference 状态、revision/hash、审批和授权可见性由[数据集与指标规范](DevPilot_数据集与指标规范.md)定义。本工作流只定义迁移顺序：旧 expected 缺少独立审批证据时不得直接提升为 approved；新评测须创建 candidate reference revision 并完成审核。历史 v1 dataset/plan/run hash 原样只读校验，不重算或覆盖；旧报告保留 legacy 解释。reference 可选时不阻断已授权采集，也不将采集成功认作评估通过。
+Reference 状态、revision/hash、审批和授权可见性由[数据集与指标规范](DevPilot_数据集与指标规范.md)定义。候选代码覆盖这些 API/数据合同，但还未完成目标平台的完整验收。本工作流定义后续迁移顺序：旧 expected 缺少独立审批证据时不得直接提升为 approved；新评测须创建 candidate reference revision 并完成审核。历史 v1 dataset/plan/run hash 原样只读校验，不重算或覆盖；旧报告保留 legacy 解释。reference 可选时不阻断已授权采集，也不将采集成功认作评估通过。
 
 质量门禁确定性检查结构、字段映射、重复/近重复、敏感信息、授权、覆盖、来源/主体/时间泄漏及数据分布。质量检查报告和人工审核决定分开记录。缺失或有歧义的来源证据、输入映射、标签和授权形成阻断或待人工处理项，不由 Agent 自行补成已验证事实。
 
@@ -58,7 +58,7 @@ Reference 状态、revision/hash、审批和授权可见性由[数据集与指�
 
 - 保留现有项目、组件、数据版本、RequestSpec、计划和执行身份链；冻结数据的 ID/revision/hash 继续作为执行快照基础。
 - 新增项目外材料批次、源文件/artifact、组件清单、解析记录、逐组件构建状态、候选数据和归档关联；文件字节放受控 artifact 存储，数据库保存授权、定位、状态和 hash。
-- 现有 JSON/JSONL 导入作为人工构建入口继续保留。已部署基线的 QA sample 要求非空 expected；当前源码允许 expected 缺省/null，并允许无 reference 样本进入授权执行；这不表示 DAT-02 reference 生命周期已交付或部署。目前仅将 expected 文本存入独立表，仍无 reference 状态、独立审批/修订/hash；dataset hash 仍含 expected。目标 v2 必须拆分输入/reference hash 与 revision，并在 plan、评估及授权展示处验证 approved 状态；旧 hash 仅走 v1 只读兼容，不隐式批准历史答案。
+- 现有 JSON/JSONL 导入作为人工构建入口继续保留。已部署基线的 QA sample 要求非空 expected；当前源码允许 expected 缺省/null，并允许无 reference 样本进入授权执行；这不表示 DAT-02 reference 生命周期已交付或部署。DAT-01 部署基线仍将 expected 文本存入传统 v1 reference 表且 dataset hash 含 expected；隔离 DAT-02 候选已新增独立 v2 reference revision/approval 与 input/reference hash，旧 hash 只走 v1 只读兼容、不隐式批准历史答案。DAT-02 PR #11 未合并/部署，仍须通过 SQLite/PostgreSQL、Linux/Python 3.12、精确 SHA Actions、merge/deploy 与用户验收后才可称交付。
 - 扩展项目组件与数据集的适用范围校验，并使提测版本/执行计划引用对应组件的数据快照。计划选择器只展示审核冻结且兼容的数据版本。
 - 前端增加构建批次向导、组件级进度和归档后数据审核视图；现有项目数据浏览/冻结和执行计划页面逐步接入。
 - App 负责权限、作业状态、项目归档、事务、审计和不可变版本；Harness/LangGraph 负责受限的材料理解和候选建议；解析、校验和计量由确定性服务执行。Agent 不直接改业务表、不执行上传脚本、不批准数据。
