@@ -148,6 +148,57 @@ it("loads only on explicit actions and clears captured text when project changes
   expect(screen.queryByText("<script>not markup</script>")).toBeNull();
 });
 
+it("renders v2 revoked reference metadata without exposing any reference body", async () => {
+  const v2Run = {
+    ...run,
+    scope: "effectiveness_run_summary.v2",
+    reference_set_id: "refs-1",
+    reference_set_hash: "b".repeat(64),
+    reference_counts: { revoked: 1 },
+  };
+  const revokedCase = {
+    ...sample,
+    reference_status: "revoked",
+    reference_body: "DO_NOT_RENDER_REVOKED_REFERENCE",
+  };
+  mocks.runs.mockResolvedValue({
+    items: [v2Run],
+    total: 1,
+    matched_total: 1,
+    next_cursor: null,
+  });
+  mocks.run.mockResolvedValue(v2Run);
+  mocks.cases.mockResolvedValue({
+    items: [revokedCase],
+    total: 1,
+    matched_total: 1,
+    next_cursor: null,
+  });
+  render(<EvaluationResultsWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "Load projects" }));
+  await screen.findByRole("option", { name: "Project One" });
+  fireEvent.change(screen.getByRole("combobox", { name: "Project" }), {
+    target: { value: "p1" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Load runs" }));
+  await screen.findByRole("button", { name: /r1/ });
+  fireEvent.click(screen.getByRole("button", { name: /r1/ }));
+  await screen.findByText("Technical states");
+  expect(screen.getByText(/Reference states: revoked: 1/)).toBeTruthy();
+  const referenceFilter = screen.getByRole("combobox", {
+    name: "reference status",
+  });
+  const revokedOption = Array.from(
+    referenceFilter.querySelectorAll("option"),
+  ).find((option) => option.textContent === "revoked");
+  expect(revokedOption?.value).toBe("revoked");
+  fireEvent.click(screen.getByRole("button", { name: "Load cases" }));
+  await screen.findByText("case-1");
+  expect(screen.getAllByText("revoked").length).toBeGreaterThan(0);
+  expect(screen.queryByText("DO_NOT_RENDER_REVOKED_REFERENCE")).toBeNull();
+  expect(mocks.grant).not.toHaveBeenCalled();
+});
+
 it("invalidates the old case cursor and sensitive detail when filters change", async () => {
   mocks.cases
     .mockResolvedValueOnce({
