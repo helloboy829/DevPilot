@@ -148,12 +148,20 @@ async def test_v2_historical_case_pins_inputs_and_never_reveals_revoked_referenc
     assert case["input"] == "Pinned evidence input"
     assert case["reference_status"] == "approved"
     assert case["expected"] is None
+    blind_case = await repo.open_case("owner", project, run["id"], 1)
+    assert "reference_status" not in blind_case
+    assert blind_case["expected"] is None
+    assert "SYNTHETIC_REVOKED_REFERENCE" not in str(blind_case)
 
     await references.record_reference_decision("owner", project, reference.id, 1, "revoked", "Synthetic permission withdrawn", str(uuid4()))
     snapshot, case = await repo._read_verified("owner", project, run["id"], 1)
     assert case["reference_status"] == "revoked"
     assert case["expected"] is None
     assert "SYNTHETIC_REVOKED_REFERENCE" not in str(case)
+    blind_revoked_case = await repo.open_case("owner", project, run["id"], 1)
+    assert "reference_status" not in blind_revoked_case
+    assert blind_revoked_case["expected"] is None
+    assert "SYNTHETIC_REVOKED_REFERENCE" not in str(blind_revoked_case)
     with pytest.raises(Conflict):
         await repo.review_case("owner", project, run["id"], 1, review(case, decision="uncertain"))
     assessment_repository = AssessmentRepository(

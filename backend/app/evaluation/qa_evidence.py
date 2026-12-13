@@ -697,6 +697,10 @@ class EvidenceRepository(DispatchJournalRepository):
             if snapshot != await self._snapshot(session, owner, project_id, run_id, ordinal, run=run):
                 raise Conflict
             await self._journal_event(session, run, "review_case_opened", self._time(), ordinal=ordinal)
+        # V2 review DTOs are blind: reference lifecycle status is retained only
+        # for server-side authorization checks and ordinary results projections.
+        if snapshot.get("resolved_snapshots") is not None:
+            case = {key: value for key, value in case.items() if key != "reference_status"}
         return case
 
     async def review_case(self, owner, project_id, run_id, ordinal, payload: ReviewCreate):
