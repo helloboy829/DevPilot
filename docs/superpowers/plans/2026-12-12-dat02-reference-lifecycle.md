@@ -73,29 +73,23 @@
 - Produce `ReferenceStatus = Literal["not_provided", "candidate", "approved", "rejected", "revoked"]` for projections; `revoked` is derived from an append-only decision and is not a mutable body state.
 - Produce `ReferenceContentInput` with exactly one of `plain_text: str` or `artifact_id: str` plus `artifact_sha256: str` and `artifact_size_bytes: int`; reject both/none and enforce the existing bounded content limits.
 
-- [ ] **Step 1: Add failing hash compatibility tests.**
+- [x] **Step 1: Add failing hash compatibility tests.**
 
   Add tests that import the current fixture and assert the existing fixed v1 digest remains `bb167cecef15bf51dfaa235c6f2bdf83d4872fe3a036d9a40d133fbb1bc7cc52`. Add a test where changing only `expected` changes the legacy hash but leaves `input_snapshot_hash` unchanged.
 
 - [ ] **Step 2: Run the focused tests and verify the new v2 assertions fail.**
 
-  Run:
-  ```powershell
-  cd backend
-  $env:PYTHONPATH='.'
-  uv run pytest tests/test_dat02_reference_models.py tests/test_evaluation_datasets.py -q --tb=short
-  ```
-  Expected: the new v2 imports/functions are missing; the existing v1 compatibility test remains green.
+  The implementation/test commit `9aa4562` contains the canonical adapter and its tests together. The current rerun below verifies behavior, but no contemporaneous failing-test output proving the planned RED phase was found in the retained worktree history; keep this TDD evidence gap explicit rather than retroactively claiming it.
 
-- [ ] **Step 3: Implement canonical adapters and strict DTOs.**
+- [x] **Step 3: Implement canonical adapters and strict DTOs.**
 
   Keep `dataset_hash` as the v1 public compatibility function, implement the new v2 functions beside it, reject unknown fields, require lowercase 64-hex hashes, and canonicalize status/revision/item ordering by sample ID. Never include reference body or status in `input_snapshot_hash`.
 
-- [ ] **Step 4: Run focused tests and inspect canonical documents.**
+- [x] **Step 4: Run focused tests and inspect canonical documents.**
 
-  Re-run the command above and add assertions that equivalent item order produces the same v2 hash, while changing a reference revision/hash changes only `reference_set_hash`.
+  Re-run the command above and add assertions that equivalent item order produces the same v2 hash, while changing a reference revision/hash changes only `reference_set_hash`. Current Windows rerun on 2026-12-13: **8 passed** across DAT-02 hash/model tests and the legacy dataset hash regression. Added an explicit invariant that changing only v1 `expected` changes the legacy digest but leaves v2 input hash unchanged.
 
-- [ ] **Step 5: Commit.**
+- [x] **Step 5: Commit.**
 
   ```powershell
   git add backend/app/evaluation/datasets.py backend/app/evaluation/references.py backend/tests/test_dat02_reference_models.py backend/tests/test_evaluation_datasets.py
@@ -332,7 +326,7 @@
 - Render `UNAVAILABLE`, `BLOCKED`, and `NOT_EVALUATED` distinctly; never equate `approved` with overall PASS.
 - Add explicit reveal action only where the backend grant/purpose contract exists; no auto-fetch, retry, or localStorage persistence of reference body.
 
-- [ ] **Step 1: Add failing unit/DOM/browser tests.**
+- [x] **Step 1: Add failing unit/DOM/browser tests.**
 
   Frontend unit tests now cover v1/v2 status choices, v2 plan binding, canonical input-snapshot hashing and exact-ID pending-operation journal behavior. Plan-panel DOM tests cover explicit input snapshot creation and plan binding, candidate creation, metadata-only ordinary rendering, explicit audited reveal/close, approval, reference-set freezing and current-status revocation gating. A new results DOM regression verifies v2 revoked status/count rendering, filter options, and that even an unexpected body field is not displayed. Revoked historical body concealment remains covered by backend projection tests. Reference-operation unknown-write exact-ID reconciliation and no-replay behavior now have DOM regressions for candidate writes and audited body reveals; candidate replacement has a DOM regression proving a fresh revision receives no approval carryover.
 

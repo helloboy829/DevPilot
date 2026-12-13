@@ -48,6 +48,14 @@ def test_input_snapshot_hash_excludes_reference_and_is_order_independent():
     assert input_snapshot_hash(with_reference) == input_snapshot_hash(list(reversed(with_reference)))
 
 
+def test_v1_expected_changes_legacy_hash_but_never_the_v2_input_hash():
+    without_reference = [sample("q1", "Synthetic question")]
+    with_reference = [sample("q1", "Synthetic question", "Synthetic answer")]
+
+    assert legacy_dataset_hash(source(), "baseline", without_reference) != legacy_dataset_hash(source(), "baseline", with_reference)
+    assert input_snapshot_hash(without_reference) == input_snapshot_hash(with_reference)
+
+
 def test_reference_revision_hash_binds_immutable_content_not_lifecycle_decision():
     revision = {
         "schema_version": "qa-reference-revision.v2",
