@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
+import threading
 from uuid import uuid4
 
 import pytest
@@ -147,6 +149,48 @@ async def test_approval_revocation_is_append_only_and_permanently_blocks_body_re
         assert [item["decision"] for item in decisions] == ["approved", "revoked"]
         assert [item["outcome"] for item in audit] == ["allowed", "denied"]
         assert all("body" not in item and "expected" not in item for item in audit)
+
+
+@pytest.mark.asyncio
+async def test_reveal_is_denied_if_reference_is_revoked_during_artifact_read(reference_env, monkeypatch):
+    repository, sessions, store, project, _dataset, input_revision = reference_env
+    candidate = await repository.create_reference_candidate(
+        "owner",
+        project["id"],
+        input_revision["id"],
+        "q1",
+        operation_id(),
+        ReferenceContentInput(plain_text="One-time synthetic answer"),
+        reference_source(),
+    )
+    await repository.record_reference_decision("owner", project["id"], candidate.id, 0, "approved", "Independent synthetic approval", operation_id())
+
+    read_started = threading.Event()
+    continue_read = threading.Event()
+    original_read = store.read
+
+    def pause_artifact_read(*args, **kwargs):
+        read_started.set()
+        if not continue_read.wait(timeout=5):
+            raise TimeoutError("synthetic reveal barrier timed out")
+        return original_read(*args, **kwargs)
+
+    monkeypatch.setattr(store, "read", pause_artifact_read)
+    reveal_operation = operation_id()
+    reveal = asyncio.create_task(repository.read_reference_body("owner", project["id"], candidate.id, "automatic_evaluation", reveal_operation))
+    try:
+        assert await asyncio.to_thread(read_started.wait, 5)
+        await repository.record_reference_decision("owner", project["id"], candidate.id, 1, "revoked", "Synthetic authorization withdrawn during reveal", operation_id())
+    finally:
+        continue_read.set()
+
+    with pytest.raises(Conflict):
+        await reveal
+    receipt = await repository.get_operation_receipt("owner", project["id"], reveal_operation)
+    assert receipt is not None and receipt.operation_kind == "body_reveal" and receipt.outcome == "denied"
+    async with sessions() as session:
+        audit = (await session.execute(select(t.evaluation_reference_access_audit).where(t.evaluation_reference_access_audit.c.operation_id == reveal_operation))).mappings().one()
+        assert audit["outcome"] == "denied"
 
 
 @pytest.mark.asyncio
