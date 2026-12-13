@@ -217,11 +217,13 @@ test("freeze a complete QA plan without target calls, gold reads or browser pers
     exact: true,
   });
   await expect(freeze).toBeDisabled();
+  // Drafts are now visible only to support explicit v2 input snapshot creation.
+  // This v1 plan remains pinned to the separately frozen dataset above.
   await expect(
     panel
       .getByLabel("QA dataset version")
       .getByRole("option", { name: /Synthetic draft/ }),
-  ).toHaveCount(0);
+  ).toHaveCount(1);
   await panel.getByRole("checkbox", { name: consent }).check();
   await freeze.click();
   await expect(panel.getByRole("status")).toContainText(
