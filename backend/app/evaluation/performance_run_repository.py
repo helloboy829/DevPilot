@@ -27,10 +27,30 @@ from app.evaluation.plan_repository import PlanRepository
 from app.evaluation.plan_snapshots import resolve_plan_snapshots
 from app.evaluation.qa_artifact_store import ResponseArtifactStore
 from app.evaluation.qa_evidence import EvidenceAccessCreate
+from app.evaluation.references import input_snapshot_hash
 from app.evaluation.registry import fingerprint
 from app.evaluation.repository import Conflict, EvaluationRepository, NotFound, now
 from app.evaluation.request_protection import RequestProtectionError
 from app.evaluation.request_version_repository import RequestVersionRepository
+
+
+def _verify_v2_pinned_inputs_and_render_requests(sample_rows, case_order, expected_input_hash, binding, frozen, manifest, profile):
+    """Verify immutable v2 input rows and render requests without touching v1 gold storage."""
+    try:
+        samples = [QASample.model_validate(dict(row)) for row in sample_rows]
+    except (TypeError, ValueError):
+        raise ValueError from None
+    if not samples or [sample.sample_id for sample in samples] != case_order or input_snapshot_hash(samples) != expected_input_hash:
+        raise ValueError
+    inputs = {sample.sample_id: sample.input for sample in samples}
+    requests = {case_id: binding.render(frozen, inputs[case_id]) for case_id in case_order}
+    for request in requests.values():
+        if len(request.body.encode("utf-8")) > profile.max_request_bytes:
+            raise ValueError
+    expanded_bytes = sum(len(requests[entry["case_id"]].body.encode("utf-8")) for entry in manifest)
+    if expanded_bytes > profile.max_total_bytes:
+        raise ValueError
+    return requests
 
 
 def _verify_frozen_dataset_and_render_requests(dataset, sample_rows, reference_rows, case_order, expected_dataset_hash, binding, frozen, manifest, profile):
@@ -398,37 +418,49 @@ class PerformanceRunRepository(EvaluationRepository):
                 ):
                     raise ValueError
 
-                dataset = (
-                    (
-                        await session.execute(
-                            select(t.datasets).where(
-                                t.datasets.c.project_id == project_id,
-                                t.datasets.c.id == definition["dataset_id"],
+                is_v2 = plan_definition.get("input_revision_id") is not None
+                if is_v2:
+                    for key in ("input_revision_id", "input_hash", "reference_set_id", "reference_set_revision", "reference_set_hash"):
+                        if definition.get(key) != plan_definition.get(key):
+                            raise ValueError
+                    resolved = await resolve_plan_snapshots(session, project_id, plan_definition)
+                    if resolved is None or list(resolved["input_sample_ids"]) != definition["case_order"]:
+                        raise ValueError
+                    sample_rows = resolved["input_samples"]
+                    reference_rows = []
+                    dataset = {"sample_count": len(sample_rows)}
+                else:
+                    dataset = (
+                        (
+                            await session.execute(
+                                select(t.datasets).where(
+                                    t.datasets.c.project_id == project_id,
+                                    t.datasets.c.id == definition["dataset_id"],
+                                )
                             )
                         )
+                        .mappings()
+                        .first()
                     )
-                    .mappings()
-                    .first()
-                )
-                if dataset is None or dataset["status"] != "frozen" or dataset["revision"] != definition["dataset_revision"] or dataset["content_hash"] != definition["dataset_hash"]:
-                    raise ValueError
-                sample_rows = (
-                    (
-                        await session.execute(
-                            select(
-                                t.samples.c.sample_id,
-                                t.samples.c.input,
-                                t.samples.c.source_ref,
-                                t.samples.c.slice_tag,
+                    if dataset is None or dataset["status"] != "frozen" or dataset["revision"] != definition["dataset_revision"] or dataset["content_hash"] != definition["dataset_hash"]:
+                        raise ValueError
+                    sample_rows = (
+                        (
+                            await session.execute(
+                                select(
+                                    t.samples.c.sample_id,
+                                    t.samples.c.input,
+                                    t.samples.c.source_ref,
+                                    t.samples.c.slice_tag,
+                                )
+                                .where(t.samples.c.dataset_id == definition["dataset_id"])
+                                .order_by(t.samples.c.sample_id)
                             )
-                            .where(t.samples.c.dataset_id == definition["dataset_id"])
-                            .order_by(t.samples.c.sample_id)
                         )
+                        .mappings()
+                        .all()
                     )
-                    .mappings()
-                    .all()
-                )
-                reference_rows = (await session.execute(select(t.references.c.sample_id, t.references.c.expected).where(t.references.c.dataset_id == definition["dataset_id"]).order_by(t.references.c.sample_id))).mappings().all()
+                    reference_rows = (await session.execute(select(t.references.c.sample_id, t.references.c.expected).where(t.references.c.dataset_id == definition["dataset_id"]).order_by(t.references.c.sample_id))).mappings().all()
 
                 version_row = (
                     (
@@ -450,18 +482,30 @@ class PerformanceRunRepository(EvaluationRepository):
                 if frozen.template.fingerprint != plan_definition["request_template_fingerprint"]:
                     raise ValueError
                 binding = QAJSONBinding.from_dict(plan_definition["binding"])
-                requests = await asyncio.to_thread(
-                    _verify_frozen_dataset_and_render_requests,
-                    dict(dataset),
-                    sample_rows,
-                    reference_rows,
-                    definition["case_order"],
-                    definition["dataset_hash"],
-                    binding,
-                    frozen,
-                    manifest,
-                    profile,
-                )
+                if is_v2:
+                    requests = await asyncio.to_thread(
+                        _verify_v2_pinned_inputs_and_render_requests,
+                        sample_rows,
+                        definition["case_order"],
+                        definition["input_hash"],
+                        binding,
+                        frozen,
+                        manifest,
+                        profile,
+                    )
+                else:
+                    requests = await asyncio.to_thread(
+                        _verify_frozen_dataset_and_render_requests,
+                        dict(dataset),
+                        sample_rows,
+                        reference_rows,
+                        definition["case_order"],
+                        definition["dataset_hash"],
+                        binding,
+                        frozen,
+                        manifest,
+                        profile,
+                    )
             except (KeyError, TypeError, ValueError, Conflict, RequestProtectionError):
                 raise ExecutionSnapshotInvalid from None
             return {
