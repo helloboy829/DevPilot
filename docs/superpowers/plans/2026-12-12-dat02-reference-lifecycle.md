@@ -348,7 +348,7 @@
 
   Typed v2 plan/result metadata and input snapshot/reference-set selection are implemented; old `provided/absent` status options remain distinct for v1. The plan UI can bind a reference set and require current approvals, and the results UI projects status and snapshot metadata without loading body text. Immutable-snapshot sample-ID listing, candidate creation/replacement APIs, approval/rejection/revocation controls, reference-set freezing, and explicit audited reveal/close UI are implemented. Bodies are omitted from metadata reads, cleared from the editor after confirmed writes, never journaled, and shown only after an explicit audited request; changing project/dataset/input revision clears page reveal state. Unknown reference-write reconciliation has exact-ID UI and generic account-keyed journaling, but needs a failure/reload DOM regression; replacement flow also needs a focused DOM regression. Browser coverage for stale/revoked plan selection remains open. Use page memory only for explicitly authorized reveal content and clear on close/unmount.
 
-- [ ] **Step 4: Run unit, check, format, and browser tests; commit.**
+- [x] **Step 4: Run unit, check, format, and browser tests; commit.**
 
   ```powershell
   cd ..
@@ -356,7 +356,7 @@
   python scripts/pnpm.py format
   python scripts/pnpm.py test
   ```
-  Run the focused Playwright specs with synthetic APIs only; do not call real targets/models.
+  Windows evidence on 2026-12-13: full frontend Rstest **1517 passed / 0 failed / 0 skipped**, `python scripts/pnpm.py check` and Prettier check passed; focused plan/results Playwright **13 passed** using the local Next dev server (`PLAYWRIGHT_SKIP_WEB_SERVER=1`, `--workers=1`) with synthetic APIs only. The default Playwright webServer production-build path separately timed out at 120 seconds; do not treat that attempt as a pass. Backend reference repository/router/migration slice: **19 passed / 1 PostgreSQL-only skip**; Ruff and format checks passed. Commits `ca3f151314cb9d7302634f0aa6a2e3e5ce156596` and its parent are pushed to PR #11. On this exact SHA, `lint-backend` is successful, `lint-frontend` is in progress, and the other workflows are skipped while the PR is draft. Reference-write unknown-outcome DOM recovery and replacement-candidate DOM regressions remain open; no Linux or PostgreSQL parity evidence is claimed.
 
 ## Task 8: SQLite/PostgreSQL/Browser Compatibility and Documentation
 
