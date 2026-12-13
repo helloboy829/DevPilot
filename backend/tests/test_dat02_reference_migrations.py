@@ -28,6 +28,7 @@ DAT02_TABLES = {
     "evaluation_reference_access_audit",
     "evaluation_dat02_operations",
     "evaluation_dat02_operation_claims",
+    "evaluation_submission_snapshot_bindings",
 }
 LEGACY_TABLES = {"evaluation_datasets", "evaluation_samples", "evaluation_references", "evaluation_data_audit"}
 
@@ -80,6 +81,7 @@ async def test_dat02_v2_snapshot_schema_pins_input_and_reference_rows(engine):
             access_audit = inspector.get_columns("evaluation_reference_access_audit")
             operations = inspector.get_columns("evaluation_dat02_operations")
             operation_claims = inspector.get_columns("evaluation_dat02_operation_claims")
+            submission_bindings = inspector.get_columns("evaluation_submission_snapshot_bindings")
             return (
                 {column["name"] for column in input_revisions},
                 {column["name"] for column in input_samples},
@@ -88,12 +90,15 @@ async def test_dat02_v2_snapshot_schema_pins_input_and_reference_rows(engine):
                 {column["name"] for column in access_audit},
                 {column["name"] for column in operations},
                 {column["name"] for column in operation_claims},
+                {column["name"] for column in submission_bindings},
                 inspector.get_pk_constraint("evaluation_input_revision_samples"),
                 inspector.get_unique_constraints("evaluation_input_revision_samples"),
                 inspector.get_foreign_keys("evaluation_reference_set_items"),
             )
 
-        input_revision_columns, input_columns, reference_columns, set_columns, audit_columns, operation_columns, operation_claim_columns, sample_pk, sample_uniques, set_item_fks = await connection.run_sync(inspect_contract)
+        input_revision_columns, input_columns, reference_columns, set_columns, audit_columns, operation_columns, operation_claim_columns, submission_binding_columns, sample_pk, sample_uniques, set_item_fks = await connection.run_sync(
+            inspect_contract
+        )
 
     assert {"operation_id", "source_dataset_hash", "input_hash", "revision", "sample_count"} <= input_revision_columns
     assert input_columns == {"input_revision_id", "project_id", "sample_id", "input", "source_ref", "slice_tag"}
@@ -105,6 +110,15 @@ async def test_dat02_v2_snapshot_schema_pins_input_and_reference_rows(engine):
     assert not ({"body", "plain_text", "expected", "content"} & operation_columns)
     assert {"operation_id", "project_id", "operation_kind", "resource_id", "request_sha256", "actor_id", "created_at", "receipt_sha256"} <= operation_claim_columns
     assert not ({"body", "plain_text", "expected", "content"} & operation_claim_columns)
+    assert submission_binding_columns == {
+        "submission_id",
+        "project_id",
+        "input_revision_id",
+        "input_hash",
+        "reference_set_id",
+        "reference_set_revision",
+        "reference_set_hash",
+    }
     assert set(sample_pk["constrained_columns"]) == {"input_revision_id", "sample_id"}
     assert any(set(item["column_names"]) == {"input_revision_id", "project_id", "sample_id"} for item in sample_uniques)
     assert any(set(fk["constrained_columns"]) >= {"input_revision_id", "project_id", "sample_id"} for fk in set_item_fks)
