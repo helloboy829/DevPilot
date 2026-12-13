@@ -472,6 +472,230 @@ test("project switching keeps exactly one registry and one plan panel with indep
   }
 });
 
+test("revoked required v2 reference blocks plan freeze without body reads", async ({
+  page,
+}) => {
+  const panel = await setup(page);
+  await panel
+    .getByRole("combobox", { name: "Request version", exact: true })
+    .selectOption("r1");
+  await panel
+    .getByRole("combobox", { name: "QA dataset version", exact: true })
+    .selectOption("draft");
+  await panel
+    .getByLabel("Plan version label", { exact: true })
+    .fill("Synthetic revoked-reference plan");
+  await panel.getByLabel("Input JSON pointer", { exact: true }).fill("/q");
+  await panel.getByLabel("Output JSON pointer", { exact: true }).fill("/a");
+  let status = "candidate";
+  let referenceSet: Record<string, unknown> | null = null;
+  let planWrites = 0;
+  const inputRevision = {
+    id: "input-r1",
+    operation_id: "00000000-0000-4000-8000-000000000001",
+    project_id: "p1",
+    dataset_id: "draft",
+    revision: 2,
+    source_dataset_hash: "c".repeat(64),
+    input_hash: "e".repeat(64),
+    sample_count: 1,
+    schema_version: "qa-input-snapshot.v2",
+    created_by: "fixture",
+    created_at: "2026-12-13T00:00:00Z",
+  };
+  const reference = () => ({
+    id: "ref-r1",
+    project_id: "p1",
+    input_revision_id: "input-r1",
+    sample_id: "q1",
+    revision: 1,
+    status,
+    content_sha256: "d".repeat(64),
+    content_bytes: 20,
+    source_sha256: "f".repeat(64),
+    created_by: "fixture",
+    created_at: "2026-12-13T00:00:00Z",
+    decision_revision:
+      status === "candidate" ? 0 : status === "approved" ? 1 : 2,
+  });
+  const noReveal: string[] = [];
+  page.on("request", (request) => {
+    if (/\/reveal(?:$|\?)/.test(request.url())) noReveal.push(request.url());
+  });
+  await page.route(
+    "**/api/evaluation/projects/p1/datasets/draft/samples",
+    (route) =>
+      route.fulfill({
+        json: {
+          samples: [
+            {
+              sample_id: "q1",
+              input: "Synthetic question",
+              source_ref: "fixture:1",
+              slice_tag: "default",
+            },
+          ],
+        },
+      }),
+  );
+  await page.route(
+    "**/api/evaluation/projects/p1/datasets/draft/input-revisions",
+    async (route) => {
+      if (route.request().method() === "GET")
+        return route.fulfill({ json: { input_revisions: [inputRevision] } });
+      const body = route.request().postDataJSON();
+      return route.fulfill({
+        json: {
+          input_revision: inputRevision,
+          operation: {
+            operation_id: body.operation_id,
+            operation_kind: "input_snapshot_freeze",
+            outcome: "committed",
+          },
+        },
+      });
+    },
+  );
+  await page.route(
+    "**/api/evaluation/projects/p1/input-revisions/input-r1/samples",
+    (route) => route.fulfill({ json: { sample_ids: ["q1"] } }),
+  );
+  await page.route(
+    "**/api/evaluation/projects/p1/input-revisions/input-r1/reference-sets",
+    (route) =>
+      route.fulfill({
+        json: { reference_sets: referenceSet ? [referenceSet] : [] },
+      }),
+  );
+  await page.route(
+    "**/api/evaluation/projects/p1/reference-revisions?input_revision_id=input-r1",
+    (route) => route.fulfill({ json: { references: [reference()] } }),
+  );
+  await page.route(
+    "**/api/evaluation/projects/p1/reference-revisions",
+    (route) => {
+      const body = route.request().postDataJSON();
+      return route.fulfill({
+        json: {
+          reference: reference(),
+          operation: {
+            operation_id: body.operation_id,
+            operation_kind: "candidate_create",
+            outcome: "committed",
+          },
+        },
+      });
+    },
+  );
+  await page.route(
+    "**/api/evaluation/projects/p1/reference-revisions/ref-r1/decisions",
+    (route) => {
+      const body = route.request().postDataJSON();
+      status = body.decision;
+      return route.fulfill({
+        json: {
+          decision: {},
+          reference: reference(),
+          operation: {
+            operation_id: body.operation_id,
+            operation_kind: "decision",
+            outcome: "committed",
+          },
+        },
+      });
+    },
+  );
+  await page.route("**/api/evaluation/projects/p1/reference-sets", (route) => {
+    const body = route.request().postDataJSON();
+    referenceSet = {
+      id: "refs-r1",
+      project_id: "p1",
+      input_revision_id: "input-r1",
+      revision: 1,
+      operation_id: body.operation_id,
+      reference_set_hash: "a".repeat(64),
+      item_count: 1,
+      items: [
+        {
+          sample_id: "q1",
+          status: "approved",
+          reference_revision_id: "ref-r1",
+          content_sha256: "d".repeat(64),
+        },
+      ],
+      created_by: "fixture",
+      created_at: "2026-12-13T00:00:00Z",
+    };
+    return route.fulfill({
+      json: {
+        reference_set: referenceSet,
+        operation: {
+          operation_id: body.operation_id,
+          operation_kind: "reference_set_create",
+          outcome: "committed",
+        },
+      },
+    });
+  });
+  await page.route(
+    "**/api/evaluation/projects/p1/components/c1/plans",
+    async (route) => {
+      if (route.request().method() === "GET")
+        return route.fulfill({ json: { plans: [] } });
+      planWrites++;
+      return route.fulfill({ json: plan(route.request().postDataJSON()) });
+    },
+  );
+
+  await panel
+    .getByRole("button", { name: "Create snapshot", exact: true })
+    .click();
+  await expect(
+    panel.getByRole("heading", { name: "Reference lifecycle", exact: true }),
+  ).toBeVisible();
+  await panel
+    .getByLabel("Candidate reference answer", { exact: true })
+    .fill("SYNTHETIC_PRIVATE_REFERENCE");
+  await panel
+    .getByRole("button", { name: "Create candidate revision", exact: true })
+    .click();
+  await expect(panel).toContainText("candidate");
+  await panel
+    .getByLabel("Decision reason", { exact: true })
+    .fill("Synthetic independent review");
+  await panel.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(panel).toContainText("approved");
+  await panel
+    .getByRole("button", { name: "Freeze reference-set snapshot", exact: true })
+    .click();
+  const setSelect = panel.getByRole("combobox", {
+    name: "Reference-set snapshot (optional)",
+    exact: true,
+  });
+  await setSelect.selectOption("refs-r1");
+  await panel
+    .getByRole("checkbox", {
+      name: "Require current approved references",
+      exact: true,
+    })
+    .check();
+  await panel.getByRole("button", { name: "Revoke", exact: true }).click();
+  await expect(panel.getByRole("alert")).toContainText(
+    "no longer has current approved references",
+  );
+  await panel
+    .getByLabel(
+      "I confirm freezing this definition only, not execution approval or an evaluation result. Preflight may decrypt the selected request internally and write an audit; no target call is made.",
+    )
+    .check();
+  await expect(
+    panel.getByRole("button", { name: "Freeze plan definition", exact: true }),
+  ).toBeDisabled();
+  expect(planWrites).toBe(0);
+  expect(noReveal).toEqual([]);
+  await expect(panel).not.toContainText("SYNTHETIC_PRIVATE_REFERENCE");
+});
+
 for (const width of [1440, 390]) {
   test(`freeze versioned effectiveness criteria with renewed consent (${width}px)`, async ({
     page,
