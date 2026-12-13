@@ -117,21 +117,19 @@ async def validate_reference_binding(session, project_id: str, input_revision_id
             if required:
                 raise Conflict
             continue
-        revision = (
-            (
-                await session.execute(
-                    select(t.evaluation_reference_revisions).where(
-                        t.evaluation_reference_revisions.c.id == item.reference_revision_id,
-                        t.evaluation_reference_revisions.c.project_id == project_id,
-                        t.evaluation_reference_revisions.c.input_revision_id == input_revision_id,
-                        t.evaluation_reference_revisions.c.sample_id == item.sample_id,
-                        t.evaluation_reference_revisions.c.content_sha256 == item.content_sha256,
-                    )
-                )
-            )
-            .mappings()
-            .first()
+        revision_statement = select(t.evaluation_reference_revisions).where(
+            t.evaluation_reference_revisions.c.id == item.reference_revision_id,
+            t.evaluation_reference_revisions.c.project_id == project_id,
+            t.evaluation_reference_revisions.c.input_revision_id == input_revision_id,
+            t.evaluation_reference_revisions.c.sample_id == item.sample_id,
+            t.evaluation_reference_revisions.c.content_sha256 == item.content_sha256,
         )
+        if not historical:
+            # Approval/revocation events lock this same immutable revision row.
+            # Serializing new-use validation with a concurrent decision ensures
+            # a new plan/run cannot slip past an already-committed revocation.
+            revision_statement = revision_statement.with_for_update()
+        revision = (await session.execute(revision_statement)).mappings().first()
         if revision is None:
             raise Conflict
         status, _decision_revision = await ReferenceRepository._decision_state(session, dict(revision))

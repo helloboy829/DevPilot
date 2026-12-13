@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.evaluation import tables as t
 from app.evaluation.datasets import DatasetImport, SourceDeclaration, parse_samples
 from app.evaluation.material_candidate_store import CandidateArtifactBinding, CandidateArtifactStoreError, MaterialCandidateArtifactStore
+from app.evaluation.plan_snapshots import validate_reference_binding
 from app.evaluation.reference_repository import ReferenceRepository
 from app.evaluation.references import ReferenceContentInput, ReferenceSourceDTO, input_snapshot_hash
 from app.evaluation.repository import Conflict, EvaluationRepository, NotFound
@@ -146,6 +147,54 @@ async def test_approval_revocation_is_append_only_and_permanently_blocks_body_re
         assert [item["decision"] for item in decisions] == ["approved", "revoked"]
         assert [item["outcome"] for item in audit] == ["allowed", "denied"]
         assert all("body" not in item and "expected" not in item for item in audit)
+
+
+@pytest.mark.asyncio
+async def test_new_reference_dependent_plan_validation_locks_each_decision_revision(reference_env, monkeypatch):
+    repository, sessions, _store, project, _dataset, input_revision = reference_env
+    candidate = await repository.create_reference_candidate(
+        "owner",
+        project["id"],
+        input_revision["id"],
+        "q1",
+        operation_id(),
+        ReferenceContentInput(plain_text="Approved synthetic answer"),
+        reference_source(),
+    )
+    await repository.record_reference_decision("owner", project["id"], candidate.id, 0, "approved", "Independent synthetic approval", operation_id())
+    candidate_two = await repository.create_reference_candidate(
+        "owner",
+        project["id"],
+        input_revision["id"],
+        "q2",
+        operation_id(),
+        ReferenceContentInput(plain_text="Second approved synthetic answer"),
+        reference_source(),
+    )
+    await repository.record_reference_decision("owner", project["id"], candidate_two.id, 0, "approved", "Independent synthetic approval", operation_id())
+    reference_set = await repository.build_reference_set("owner", project["id"], input_revision["id"], ("q1", "q2"), operation_id())
+
+    async with sessions() as session:
+        statements = []
+        original_execute = session.execute
+
+        async def observe(statement, *args, **kwargs):
+            if any(getattr(source, "name", None) == "evaluation_reference_revisions" for source in statement.get_final_froms()):
+                statements.append(statement)
+            return await original_execute(statement, *args, **kwargs)
+
+        monkeypatch.setattr(session, "execute", observe)
+        await validate_reference_binding(
+            session,
+            project["id"],
+            input_revision["id"],
+            reference_set.id,
+            reference_set.revision,
+            reference_set.reference_set_hash,
+            required=True,
+        )
+        assert statements
+        assert all(statement._for_update_arg is not None for statement in statements)
 
 
 @pytest.mark.asyncio
