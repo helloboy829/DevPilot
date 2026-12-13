@@ -174,6 +174,9 @@ async def test_v2_historical_case_pins_inputs_and_never_reveals_revoked_referenc
             AssessmentCreate(summary_hash="a" * 64, expected_previous_revision=0, confirmed=True),
         )
     async with repo.sf() as session:
+        archived_assessments = (await session.execute(select(t.run_assessments.c.run_id).where(t.run_assessments.c.run_id == run["id"]))).all()
+        assert archived_assessments == []
+    async with repo.sf() as session:
         assert not (await session.execute(select(t.case_reviews.c.revision).where(t.case_reviews.c.run_id == run["id"]))).all()
 
 

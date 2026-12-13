@@ -160,6 +160,7 @@ async def resolve_plan_snapshots(session, project_id: str, definition: dict, *, 
     )
     reference_set = None
     reference_status_by_sample: dict[str, str] = {}
+    reference_revision_ids: list[str] = []
     reference_set_id = definition.get("reference_set_id")
     if reference_set_id is not None:
         reference_set = await validate_reference_binding(
@@ -188,6 +189,7 @@ async def resolve_plan_snapshots(session, project_id: str, definition: dict, *, 
         for row in rows:
             status = row["status"]
             if row["reference_revision_id"] is not None:
+                reference_revision_ids.append(row["reference_revision_id"])
                 revision_row = (
                     (
                         await session.execute(
@@ -214,4 +216,5 @@ async def resolve_plan_snapshots(session, project_id: str, definition: dict, *, 
         "reference_set": dict(reference_set) if reference_set is not None else None,
         "reference_set_hash": definition.get("reference_set_hash"),
         "reference_status_by_sample": reference_status_by_sample,
+        "reference_revision_ids": tuple(sorted(reference_revision_ids)),
     }

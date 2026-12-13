@@ -17,6 +17,7 @@ from app.evaluation import tables as t
 from app.evaluation.datasets import StrictDTO
 from app.evaluation.qa_reports import ArchiveSource
 from app.evaluation.qa_summary import SummaryRepository
+from app.evaluation.reference_repository import ReferenceRepository
 from app.evaluation.registry import fingerprint, version_key
 from app.evaluation.repository import Conflict, NotFound
 from app.evaluation.request_protection import RequestProtectionError
@@ -49,13 +50,26 @@ _BENCHMARK_KEYS = (
     "evaluation_policy",
     "preflight",
 )
+_SNAPSHOT_BENCHMARK_KEYS = (
+    "input_revision_id",
+    "input_hash",
+    "reference_set_id",
+    "reference_set_revision",
+    "reference_set_hash",
+    "reference_required",
+)
 _RUN_BUDGET_KEYS = ("max_response_bytes", "max_total_response_bytes", "lease_grace_ms")
 
 
 def _same_benchmark(baseline, retest):
     if any(baseline.get(key) != retest.get(key) for key in ("schema", "acceptance_criteria")) or any(baseline[key] != retest[key] for key in _BENCHMARK_KEYS):
         raise Conflict
+    snapshot_keys_present = any(key in baseline or key in retest for key in _SNAPSHOT_BENCHMARK_KEYS)
+    if snapshot_keys_present and any(baseline.get(key) != retest.get(key) for key in _SNAPSHOT_BENCHMARK_KEYS):
+        raise Conflict
     benchmark = {key: baseline[key] for key in _BENCHMARK_KEYS}
+    if snapshot_keys_present:
+        benchmark.update({key: baseline.get(key) for key in _SNAPSHOT_BENCHMARK_KEYS})
     if "acceptance_criteria" in baseline:
         benchmark.update(schema=baseline["schema"], acceptance_criteria=baseline["acceptance_criteria"])
     return benchmark
@@ -97,6 +111,30 @@ class RetestRepository(SummaryRepository):
 
     async def _source_snapshot(self, session, owner, project_id, source, *, run=None):
         return await self._summary_snapshot(session, owner, project_id, source.run_id, run=run)
+
+    async def _lock_current_reference_revisions(self, session, project_id, snapshots):
+        """Fence a new retest archive against a concurrent append-only revocation."""
+        revision_ids = sorted({revision_id for snapshot in snapshots for revision_id in (snapshot.get("resolved_snapshots", {}).get("reference_revision_ids", ()) if snapshot.get("resolved_snapshots") is not None else ())})
+        for revision_id in revision_ids:
+            revision = (
+                (
+                    await session.execute(
+                        select(t.evaluation_reference_revisions)
+                        .where(
+                            t.evaluation_reference_revisions.c.id == revision_id,
+                            t.evaluation_reference_revisions.c.project_id == project_id,
+                        )
+                        .with_for_update()
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if revision is None:
+                raise Conflict
+            status, _ = await ReferenceRepository._decision_state(session, dict(revision))
+            if status == "revoked":
+                raise Conflict
 
     @staticmethod
     def _identifier(value):
@@ -200,6 +238,8 @@ class RetestRepository(SummaryRepository):
                     raise Conflict
                 return await asyncio.to_thread(self._decode, existing)
             snapshots = [await self._source_snapshot(session, owner, project_id, source) for source in (payload.baseline, payload.retest)]
+        if any(snapshot.get("resolved_snapshots") is not None and "revoked" in snapshot["resolved_snapshots"]["reference_status_by_sample"].values() for snapshot in snapshots):
+            raise Conflict
         verified = await asyncio.to_thread(self._verify_pair, owner, snapshots, self._source_protection(), payload)
         document = {
             "schema": self._archive_schema,
@@ -242,6 +282,7 @@ class RetestRepository(SummaryRepository):
                 if snapshot != await self._source_snapshot(session, owner, project_id, viewed[run["id"]], run=run):
                     raise Conflict
                 locked_runs.append(run)
+            await self._lock_current_reference_revisions(session, project_id, snapshots)
             await session.execute(insert(self._retest_table).values(**row))
             for run in locked_runs:
                 await self._journal_event(session, run, self._audit_kind, document["created_at_ms"])
