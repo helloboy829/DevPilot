@@ -677,14 +677,12 @@ it("reconciles a reference candidate by its original operation ID without replay
   expect(await screen.findByText(/q1 · r1 · candidate/)).toBeTruthy();
 });
 
-it("reconciles an uncertain audited reveal without replaying or displaying its body", async () => {
+async function reconcileLostReveal(outcome: "allowed" | "denied") {
   render(<EvaluationPlanPanel projectId="p1" zh={false} />);
   await ready();
   fireEvent.change(
     screen.getByRole("combobox", { name: "QA dataset version" }),
-    {
-      target: { value: "d2" },
-    },
+    { target: { value: "d2" } },
   );
   await waitFor(() =>
     expect(state.api).toHaveBeenCalledWith(
@@ -709,7 +707,7 @@ it("reconciles an uncertain audited reveal without replaying or displaying its b
             operation_id: operationId,
             operation_kind: "body_reveal",
             resource_id: "ref-r1",
-            outcome: "allowed",
+            outcome,
           },
         };
       }
@@ -729,7 +727,11 @@ it("reconciles an uncertain audited reveal without replaying or displaying its b
   expect(journal.operation_kind).toBe("body_reveal");
   expect(screen.queryByText("PRIVATE_ANSWER_BODY")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Reconcile exact ID" }));
-  await screen.findByText(/original operation is confirmed committed/);
+  await screen.findByText(
+    outcome === "allowed"
+      ? /original body access was authorized and audited/
+      : /original body access was denied and audited/,
+  );
   expect(
     window.localStorage.getItem(
       "devpilot.dat02.reference.pending.v1:account-1",
@@ -741,6 +743,14 @@ it("reconciles an uncertain audited reveal without replaying or displaying its b
     ).length,
   ).toBe(1);
   expect(screen.queryByText("PRIVATE_ANSWER_BODY")).toBeNull();
+}
+
+it("reconciles an allowed reveal receipt without plaintext replay", async () => {
+  await reconcileLostReveal("allowed");
+});
+
+it("reconciles a denied reveal receipt without disclosing body", async () => {
+  await reconcileLostReveal("denied");
 });
 
 it("performs no implicit reads, key requests, model calls or writes", () => {

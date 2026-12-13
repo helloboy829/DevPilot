@@ -428,12 +428,17 @@ export function EvaluationPlanPanel({
         pendingReferenceOperation.operation_id,
       );
       if (token !== epoch.current) return;
+      const allowedOutcomes =
+        pendingReferenceOperation.operation_kind === "body_reveal"
+          ? ["allowed", "denied"]
+          : ["committed"];
       if (
         result.status !== "committed" ||
         result.operation?.operation_id !==
           pendingReferenceOperation.operation_id ||
         result.operation.operation_kind !==
-          pendingReferenceOperation.operation_kind
+          pendingReferenceOperation.operation_kind ||
+        !allowedOutcomes.includes(result.operation.outcome)
       ) {
         setWriteBlocked(true);
         setNotice(
@@ -447,11 +452,23 @@ export function EvaluationPlanPanel({
       setPendingReferenceOperation(null);
       await refreshReferenceData(token);
       setWriteBlocked(false);
-      setNotice(
-        zh
-          ? "原操作已确认提交，未重发写入。"
-          : "The original operation is confirmed committed; nothing was resent.",
-      );
+      if (pendingReferenceOperation.operation_kind === "body_reveal") {
+        setNotice(
+          result.operation.outcome === "allowed"
+            ? zh
+              ? "原正文访问已审计授权，但丢失的正文响应不会重放；如仍需查看，请重新发起一次新的审计请求。"
+              : "The original body access was authorized and audited, but its lost body response is not replayed; if still needed, explicitly start a new audited reveal."
+            : zh
+              ? "原正文访问已审计拒绝，没有正文被披露。"
+              : "The original body access was denied and audited; no body was disclosed.",
+        );
+      } else {
+        setNotice(
+          zh
+            ? "原操作已确认提交，未重发写入。"
+            : "The original operation is confirmed committed; nothing was resent.",
+        );
+      }
     });
   }
 

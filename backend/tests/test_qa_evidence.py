@@ -153,6 +153,27 @@ async def test_v2_historical_case_pins_inputs_and_never_reveals_revoked_referenc
     assert blind_case["expected"] is None
     assert "SYNTHETIC_REVOKED_REFERENCE" not in str(blind_case)
 
+    assessment_repository = AssessmentRepository(
+        original.sf,
+        protection=original.protection,
+        evidence_protection=repo.evidence_protection,
+        response_artifact_store=repo.response_artifact_store,
+        clock_ms=lambda: clock["ms"],
+    )
+    pre_revoke_preview = await assessment_repository.get_preview("owner", project, run["id"])
+    archived_assessment_id = uuid4().hex
+    archived_assessment = await assessment_repository.create_assessment(
+        "owner",
+        project,
+        run["id"],
+        archived_assessment_id,
+        AssessmentCreate(
+            summary_hash=pre_revoke_preview["summary_hash"],
+            expected_previous_revision=0,
+            confirmed=True,
+        ),
+    )
+
     await references.record_reference_decision("owner", project, reference.id, 1, "revoked", "Synthetic permission withdrawn", str(uuid4()))
     snapshot, case = await repo._read_verified("owner", project, run["id"], 1)
     assert case["reference_status"] == "revoked"
@@ -164,13 +185,7 @@ async def test_v2_historical_case_pins_inputs_and_never_reveals_revoked_referenc
     assert "SYNTHETIC_REVOKED_REFERENCE" not in str(blind_revoked_case)
     with pytest.raises(Conflict):
         await repo.review_case("owner", project, run["id"], 1, review(case, decision="uncertain"))
-    assessment_repository = AssessmentRepository(
-        original.sf,
-        protection=original.protection,
-        evidence_protection=repo.evidence_protection,
-        response_artifact_store=repo.response_artifact_store,
-        clock_ms=lambda: clock["ms"],
-    )
+    assert await assessment_repository.get_assessment("owner", project, run["id"], archived_assessment_id) == archived_assessment
     with pytest.raises(Conflict):
         await assessment_repository.get_preview("owner", project, run["id"])
     with pytest.raises(Conflict):
@@ -183,7 +198,7 @@ async def test_v2_historical_case_pins_inputs_and_never_reveals_revoked_referenc
         )
     async with repo.sf() as session:
         archived_assessments = (await session.execute(select(t.run_assessments.c.run_id).where(t.run_assessments.c.run_id == run["id"]))).all()
-        assert archived_assessments == []
+        assert len(archived_assessments) == 1
     async with repo.sf() as session:
         assert not (await session.execute(select(t.case_reviews.c.revision).where(t.case_reviews.c.run_id == run["id"]))).all()
 
