@@ -104,6 +104,7 @@ export function EvaluationPlanPanel({
   const [notice, setNotice] = useState("");
   const epoch = useRef(0);
   const lock = useRef(false);
+  const accountId = useRef(user?.id);
   const base = `evaluation/projects/${encodeURIComponent(projectId)}`;
   const request = versions.find((row) => row.id === requestId);
   const selectedDataset = datasets.find((row) => row.id === datasetId);
@@ -163,6 +164,40 @@ export function EvaluationPlanPanel({
   }
 
   useEffect(() => {
+    if (accountId.current === user?.id) return;
+    accountId.current = user?.id;
+    epoch.current++;
+    lock.current = false;
+    setBusy(false);
+    setWriteBlocked(false);
+    setError("");
+    setNotice("");
+    setLoaded(false);
+    setVersionsLoaded(false);
+    setComponents([]);
+    setDatasets([]);
+    setVersions([]);
+    setPlans([]);
+    setComponentId("");
+    setRequestId("");
+    setDatasetId("");
+    setInputSnapshots([]);
+    setInputRevisionId("");
+    setInputSampleIds([]);
+    setReferenceSets([]);
+    setReferenceMetadata([]);
+    setReferenceSetId("");
+    setReferenceSampleId("");
+    setReferenceRequired(false);
+    setReferenceText("");
+    setRevealedReference(null);
+    setPendingReferenceOperation(null);
+    setPendingSnapshotOperationId(null);
+    setPendingSnapshotDatasetId(null);
+    setConfirmed(false);
+  }, [user?.id]);
+
+  useEffect(() => {
     const lifecycle = epoch;
     if (user?.id) {
       try {
@@ -196,7 +231,6 @@ export function EvaluationPlanPanel({
     }
     return () => {
       lifecycle.current++;
-      setRevealedReference(null);
     };
   }, [user?.id, zh]);
 

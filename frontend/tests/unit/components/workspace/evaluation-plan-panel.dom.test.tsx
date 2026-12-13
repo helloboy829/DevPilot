@@ -17,10 +17,11 @@ const state = rs.hoisted(() => ({
   referencePayload: null as Record<string, unknown> | null,
   reference: null as Record<string, unknown> | null,
   referenceSet: null as Record<string, unknown> | null,
+  accountId: "account-1",
 }));
 rs.mock("@/core/evaluation/api", () => ({ evaluationApi: state.api }));
 rs.mock("@/core/auth/AuthProvider", () => ({
-  useAuth: () => ({ user: { id: "account-1" } }),
+  useAuth: () => ({ user: { id: state.accountId } }),
 }));
 const request = {
   id: "r1",
@@ -74,6 +75,7 @@ beforeEach(() => {
   state.referencePayload = null;
   state.reference = null;
   state.referenceSet = null;
+  state.accountId = "account-1";
   window.localStorage.removeItem(
     "devpilot.dat02.reference.pending.v1:account-1",
   );
@@ -497,6 +499,45 @@ it("creates a reference candidate explicitly and reveals its body only after aud
       name: "Freeze plan definition",
     }).disabled,
   ).toBe(true);
+});
+
+it("clears candidate and revealed reference text when the authenticated account changes", async () => {
+  const view = render(<EvaluationPlanPanel projectId="p1" zh={false} />);
+  await ready();
+  fireEvent.change(
+    screen.getByRole("combobox", { name: "QA dataset version" }),
+    {
+      target: { value: "d2" },
+    },
+  );
+  await waitFor(() =>
+    expect(state.api).toHaveBeenCalledWith(
+      expect.stringContaining("/datasets/d2/input-revisions"),
+      undefined,
+      "GET",
+      65536,
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Create snapshot" }));
+  await screen.findByRole("heading", { name: "Reference lifecycle" });
+  fireEvent.change(screen.getByLabelText("Candidate reference answer"), {
+    target: { value: "ACCOUNT_PRIVATE_ANSWER" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Create candidate revision" }),
+  );
+  await screen.findByText(/q1 · r1 · candidate/);
+  fireEvent.click(
+    screen.getAllByRole("button", { name: "Audited reveal" })[0]!,
+  );
+  expect(await screen.findByText("PRIVATE_ANSWER_BODY")).toBeTruthy();
+  state.accountId = "account-2";
+  view.rerender(<EvaluationPlanPanel projectId="p1" zh={false} />);
+  expect(screen.queryByText("PRIVATE_ANSWER_BODY")).toBeNull();
+  expect(screen.queryByDisplayValue("ACCOUNT_PRIVATE_ANSWER")).toBeNull();
+  expect(
+    screen.queryByRole("region", { name: "Reference lifecycle" }),
+  ).toBeNull();
 });
 
 it("clears an audited reveal when the selected dataset changes", async () => {
