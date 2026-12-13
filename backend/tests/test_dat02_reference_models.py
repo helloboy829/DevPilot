@@ -48,6 +48,12 @@ def test_input_snapshot_hash_excludes_reference_and_is_order_independent():
     assert input_snapshot_hash(with_reference) == input_snapshot_hash(list(reversed(with_reference)))
 
 
+def test_input_snapshot_hash_matches_frontend_unicode_golden_vector():
+    samples = [sample("q1", "中🙂")]
+
+    assert input_snapshot_hash(samples) == "56ff69f07fb70130641a4e3998e42a15e3a1edc1d1aa76cdd7d41606a4dfb45f"
+
+
 def test_v1_expected_changes_legacy_hash_but_never_the_v2_input_hash():
     without_reference = [sample("q1", "Synthetic question")]
     with_reference = [sample("q1", "Synthetic question", "Synthetic answer")]

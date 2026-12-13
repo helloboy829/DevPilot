@@ -87,7 +87,7 @@
 
 - [x] **Step 4: Run focused tests and inspect canonical documents.**
 
-  Re-run the command above and add assertions that equivalent item order produces the same v2 hash, while changing a reference revision/hash changes only `reference_set_hash`. Current Windows rerun on 2026-12-13: **8 passed** across DAT-02 hash/model tests and the legacy dataset hash regression. Added an explicit invariant that changing only v1 `expected` changes the legacy digest but leaves v2 input hash unchanged.
+  Re-run the command above and add assertions that equivalent item order produces the same v2 hash, while changing a reference revision/hash changes only `reference_set_hash`. Current Windows reruns on 2026-12-13: **8 passed** across DAT-02 hash/model tests and **8 passed** for the model suite after adding a shared backend/frontend Unicode golden vector. Coverage includes the fixed v1 digest, `expected` changing only the legacy hash, and matching ASCII-escaped Unicode input-snapshot digest across Python/TypeScript.
 
 - [x] **Step 5: Commit.**
 
