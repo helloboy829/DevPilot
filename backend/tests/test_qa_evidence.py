@@ -20,6 +20,7 @@ from app.evaluation.evidence_protection import EvidenceProtection
 from app.evaluation.material_candidate_store import MaterialCandidateArtifactStore
 from app.evaluation.plan_repository import PlanCreate
 from app.evaluation.qa_artifact_store import ResponseArtifactStore
+from app.evaluation.qa_assessments import AssessmentCreate, AssessmentRepository
 from app.evaluation.qa_attempts import AttemptObservation
 from app.evaluation.qa_evidence import EvidenceRepository, ReviewCreate
 from app.evaluation.qa_results import ResultRepository, StaleResultCursor
@@ -155,6 +156,23 @@ async def test_v2_historical_case_pins_inputs_and_never_reveals_revoked_referenc
     assert "SYNTHETIC_REVOKED_REFERENCE" not in str(case)
     with pytest.raises(Conflict):
         await repo.review_case("owner", project, run["id"], 1, review(case, decision="uncertain"))
+    assessment_repository = AssessmentRepository(
+        original.sf,
+        protection=original.protection,
+        evidence_protection=repo.evidence_protection,
+        response_artifact_store=repo.response_artifact_store,
+        clock_ms=lambda: clock["ms"],
+    )
+    with pytest.raises(Conflict):
+        await assessment_repository.get_preview("owner", project, run["id"])
+    with pytest.raises(Conflict):
+        await assessment_repository.create_assessment(
+            "owner",
+            project,
+            run["id"],
+            uuid4().hex,
+            AssessmentCreate(summary_hash="a" * 64, expected_previous_revision=0, confirmed=True),
+        )
     async with repo.sf() as session:
         assert not (await session.execute(select(t.case_reviews.c.revision).where(t.case_reviews.c.run_id == run["id"]))).all()
 
