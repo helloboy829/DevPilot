@@ -71,7 +71,7 @@ def test_integer_comparison_never_rounds_or_treats_incomplete_as_met(threshold, 
 async def assessed(prepared):
     original, engine, project, old, clock = prepared
     repo = SummaryRepository(original.sf, protection=original.protection, evidence_protection=EvidenceProtection(Fernet.generate_key()), clock_ms=lambda: clock["ms"])
-    fields = {key: old["definition"][key] for key in PlanCreate.model_fields if key != "confirmed"}
+    fields = {key: old["definition"][key] for key in PlanCreate.model_fields if key != "confirmed" and key in old["definition"]}
     payload = AcceptancePlanCreate.model_validate({**fields, "version_label": "Synthetic criteria plan", "acceptance_criteria": criteria(), "confirmed": True})
     plan = await repo.create_plan("owner", project, old["component_id"], payload)
     run = await repo.record_run("owner", project, plan["id"], plan["definition_hash"], JournalLimits(max_response_bytes=128, max_total_response_bytes=258))

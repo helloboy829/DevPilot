@@ -5,7 +5,7 @@ import json
 import unicodedata
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from app.evaluation.datasets import StrictDTO
 
@@ -20,8 +20,22 @@ class SubmissionCreate(StrictDTO):
     dataset_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     dataset_revision: int = Field(ge=1)
     dataset_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    input_revision_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    input_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    reference_set_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    reference_set_revision: int | None = Field(default=None, ge=1)
+    reference_set_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     component_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     confirmed: Literal[True]
+
+    @model_validator(mode="after")
+    def snapshot_bindings_are_complete(self):
+        if (self.input_revision_id is None) != (self.input_hash is None):
+            raise ValueError("Input snapshot id and hash must be supplied together")
+        refs = (self.reference_set_id, self.reference_set_revision, self.reference_set_hash)
+        if any(value is not None for value in refs) and (self.input_revision_id is None or any(value is None for value in refs)):
+            raise ValueError("Reference set requires a complete input snapshot binding")
+        return self
 
     @field_validator("confirmed", mode="before")
     @classmethod

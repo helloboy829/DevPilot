@@ -11,14 +11,21 @@ from pydantic import ValidationError
 from sqlalchemy import event, select, text, update
 from sqlalchemy.exc import DBAPIError
 from test_dispatch_journal import prepared  # noqa: F401
+from test_evaluation_plans import draft, limits
 
 from app.evaluation import tables as t
+from app.evaluation.datasets import DatasetImport, SourceDeclaration, parse_samples
 from app.evaluation.dispatch_journal import JournalLimits, JournalWriteUnconfirmed
 from app.evaluation.evidence_protection import EvidenceProtection
+from app.evaluation.material_candidate_store import MaterialCandidateArtifactStore
+from app.evaluation.plan_repository import PlanCreate
 from app.evaluation.qa_artifact_store import ResponseArtifactStore
+from app.evaluation.qa_assessments import AssessmentCreate, AssessmentRepository
 from app.evaluation.qa_attempts import AttemptObservation
 from app.evaluation.qa_evidence import EvidenceRepository, ReviewCreate
 from app.evaluation.qa_results import ResultRepository, StaleResultCursor
+from app.evaluation.reference_repository import ReferenceRepository
+from app.evaluation.references import ReferenceContentInput, ReferenceSourceDTO, input_snapshot_hash
 from app.evaluation.repository import Conflict, NotFound
 from app.evaluation.request_protection import RequestProtectionError
 
@@ -77,6 +84,123 @@ def observation(**changes):
 
 def review(case, **changes):
     return ReviewCreate.model_validate({"case_hash": case["case_hash"], "expected_revision": case["review_revision"], "decision": "pass", "note": "SYNTHETIC_REVIEW_NOTE", "confirmed": True, **changes})
+
+
+@pytest.mark.asyncio
+async def test_v2_historical_case_pins_inputs_and_never_reveals_revoked_reference(captured, tmp_path):
+    from uuid import uuid4
+
+    original, engine, project, legacy_plan, _legacy_run, _legacy_ticket, clock = captured
+    # Build a distinct v2 plan/run using the same immutable request version.
+    old_definition = legacy_plan["definition"]
+    dataset = await original.create_dataset("owner", project, "V2 evidence", "acceptance", SourceDeclaration(label="Synthetic", reference="fixture:evidence", authorization_basis="Synthetic", attested=True))
+    samples = parse_samples(DatasetImport(revision=1, format="json", content='[{"sample_id":"q1","input":"Pinned evidence input","source_ref":"record:evidence"}]'))
+    imported = await original.replace_samples("owner", project, dataset["id"], dataset["revision"], samples)
+    input_revision = await original.freeze_input_snapshot("owner", project, dataset["id"], imported["revision"], input_snapshot_hash(samples), str(uuid4()))
+    reference_store = MaterialCandidateArtifactStore(tmp_path / "evidence-reference-artifacts", Fernet.generate_key())
+    references = ReferenceRepository(original.sf, reference_store)
+    reference = await references.create_reference_candidate(
+        "owner",
+        project,
+        input_revision["id"],
+        "q1",
+        str(uuid4()),
+        ReferenceContentInput(plain_text="SYNTHETIC_REVOKED_REFERENCE"),
+        ReferenceSourceDTO(label="Synthetic", reference="fixture:gold", authorization_basis="Synthetic", attested=True),
+    )
+    await references.record_reference_decision("owner", project, reference.id, 0, "approved", "Synthetic review", str(uuid4()))
+    reference_set = await references.build_reference_set("owner", project, input_revision["id"], ("q1",), str(uuid4()))
+    plan_payload = draft(
+        {"id": old_definition["request_version_id"], "protected_hash": old_definition["request_protected_hash"]},
+        {"id": dataset["id"], "revision": imported["revision"], "content_hash": imported["content_hash"]},
+        limits=limits(request_count=1),
+        version_label="V2 evidence plan",
+        input_revision_id=input_revision["id"],
+        input_hash=input_revision["input_hash"],
+        reference_set_id=reference_set.id,
+        reference_set_revision=reference_set.revision,
+        reference_set_hash=reference_set.reference_set_hash,
+        reference_required=True,
+    )
+    plan = await original.create_plan("owner", project, legacy_plan["component_id"], PlanCreate.model_validate(plan_payload))
+    run = await original.record_run("owner", project, plan["id"], plan["definition_hash"], JournalLimits(max_response_bytes=128, max_total_response_bytes=129))
+    repo = EvidenceRepository(
+        original.sf,
+        protection=original.protection,
+        evidence_protection=EvidenceProtection(Fernet.generate_key()),
+        response_artifact_store=ResponseArtifactStore(tmp_path / "qa-artifacts-v2", Fernet.generate_key()),
+        clock_ms=lambda: clock["ms"],
+    )
+    ticket = await repo.record_dispatch("owner", project, run["id"], 1, body_bytes=30)
+    await repo.record_request_capture(
+        "owner",
+        project,
+        run["id"],
+        ticket,
+        body_sha256=hashlib.sha256(b"SYNTHETIC_REQUEST").hexdigest(),
+        body_bytes=16,
+        contract_version="qa-json-request.v1",
+    )
+    await repo.record_attempt("owner", project, run["id"], ticket, observation())
+    async with repo.sf() as session:
+        snapshot = await repo._snapshot(session, "owner", project, run["id"], 1, include_owner_reviews=False)
+    case = await asyncio.to_thread(repo._verify_snapshot, "owner", snapshot, repo._evidence_protection())
+    assert case["input"] == "Pinned evidence input"
+    assert case["reference_status"] == "approved"
+    assert case["expected"] is None
+    blind_case = await repo.open_case("owner", project, run["id"], 1)
+    assert "reference_status" not in blind_case
+    assert blind_case["expected"] is None
+    assert "SYNTHETIC_REVOKED_REFERENCE" not in str(blind_case)
+
+    assessment_repository = AssessmentRepository(
+        original.sf,
+        protection=original.protection,
+        evidence_protection=repo.evidence_protection,
+        response_artifact_store=repo.response_artifact_store,
+        clock_ms=lambda: clock["ms"],
+    )
+    pre_revoke_preview = await assessment_repository.get_preview("owner", project, run["id"])
+    archived_assessment_id = uuid4().hex
+    archived_assessment = await assessment_repository.create_assessment(
+        "owner",
+        project,
+        run["id"],
+        archived_assessment_id,
+        AssessmentCreate(
+            summary_hash=pre_revoke_preview["summary_hash"],
+            expected_previous_revision=0,
+            confirmed=True,
+        ),
+    )
+
+    await references.record_reference_decision("owner", project, reference.id, 1, "revoked", "Synthetic permission withdrawn", str(uuid4()))
+    snapshot, case = await repo._read_verified("owner", project, run["id"], 1)
+    assert case["reference_status"] == "revoked"
+    assert case["expected"] is None
+    assert "SYNTHETIC_REVOKED_REFERENCE" not in str(case)
+    blind_revoked_case = await repo.open_case("owner", project, run["id"], 1)
+    assert "reference_status" not in blind_revoked_case
+    assert blind_revoked_case["expected"] is None
+    assert "SYNTHETIC_REVOKED_REFERENCE" not in str(blind_revoked_case)
+    with pytest.raises(Conflict):
+        await repo.review_case("owner", project, run["id"], 1, review(case, decision="uncertain"))
+    assert await assessment_repository.get_assessment("owner", project, run["id"], archived_assessment_id) == archived_assessment
+    with pytest.raises(Conflict):
+        await assessment_repository.get_preview("owner", project, run["id"])
+    with pytest.raises(Conflict):
+        await assessment_repository.create_assessment(
+            "owner",
+            project,
+            run["id"],
+            uuid4().hex,
+            AssessmentCreate(summary_hash="a" * 64, expected_previous_revision=0, confirmed=True),
+        )
+    async with repo.sf() as session:
+        archived_assessments = (await session.execute(select(t.run_assessments.c.run_id).where(t.run_assessments.c.run_id == run["id"]))).all()
+        assert len(archived_assessments) == 1
+    async with repo.sf() as session:
+        assert not (await session.execute(select(t.case_reviews.c.revision).where(t.case_reviews.c.run_id == run["id"]))).all()
 
 
 @pytest.mark.asyncio
@@ -529,7 +653,7 @@ async def test_additive_migration_matches_metadata_and_preserves_harness(capture
         for table in (t.output_evidence, t.case_reviews):
             columns = await conn.run_sync(lambda c: inspect(c).get_columns(table.name))
             assert {row["name"] for row in columns} == set(table.c.keys())
-        assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0033"
+        assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0034"
         assert (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one() == "synthetic_harness"
     assert (await repo.open_case("owner", project, run["id"], 1))["output"] == "SYNTHETIC_OUTPUT"
 

@@ -291,7 +291,7 @@ async def test_frozen_v2_criteria_use_integer_all_sample_counts_and_block_incomp
 
     evidence, _, project, plan, _, _, _ = captured
     repo = assessments(evidence)
-    fields = {name: plan["definition"][name] for name in AcceptancePlanCreate.model_fields if name not in {"confirmed", "acceptance_criteria"}}
+    fields = {name: plan["definition"][name] for name in AcceptancePlanCreate.model_fields if name not in {"confirmed", "acceptance_criteria"} and name in plan["definition"]}
     fields.update(version_label="Synthetic criteria", confirmed=True, acceptance_criteria={"schema": "qa-effectiveness-criteria.v1", "version_label": "Synthetic", "min_pass_rate_bps": threshold})
     v2 = await repo.create_plan("owner", project, plan["component_id"], AcceptancePlanCreate.model_validate(fields))
     run = await repo.record_run("owner", project, v2["id"], v2["definition_hash"], JournalLimits(max_response_bytes=128, max_total_response_bytes=258))
@@ -342,7 +342,7 @@ async def test_performance_plans_cannot_be_independent_effectiveness_assessments
     repo0, _, project, plan, _, _, _ = captured
     repo = assessments(repo0)
     definition = plan["definition"]
-    fields = {name: definition[name] for name in PlanCreate.model_fields if name != "confirmed"}
+    fields = {name: definition[name] for name in PlanCreate.model_fields if name != "confirmed" and name in definition}
     fields.update(version_label="Synthetic performance", confirmed=True, limits={**definition["limits"], "mode": "performance", "request_count": 4})
     perf = await repo.create_plan("owner", project, plan["component_id"], PlanCreate.model_validate(fields))
     run = await repo.record_run("owner", project, perf["id"], perf["definition_hash"], JournalLimits(max_response_bytes=128, max_total_response_bytes=516))

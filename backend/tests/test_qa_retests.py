@@ -43,7 +43,7 @@ def store(repo):
 async def pair(captured, **changes):
     first = await complete(captured)
     repo, _, project, plan, _, _, clock = captured
-    settings = {key: plan["definition"][key] for key in PlanCreate.model_fields if key != "confirmed"}
+    settings = {key: plan["definition"][key] for key in PlanCreate.model_fields if key != "confirmed" and key in plan["definition"]}
     newer = await repo.create_plan("owner", project, plan["component_id"], PlanCreate.model_validate({**settings, "version_label": "Synthetic v2", "confirmed": True, **changes}))
     clock["ms"] += 1000
     second = await completed_run(repo, project, newer)
@@ -83,6 +83,165 @@ async def test_frozen_per_sample_transitions_and_historical_receipt(captured):
 
 
 @pytest.mark.asyncio
+async def test_v2_retest_preserves_archive_and_blocks_recomputation_across_reference_revocation(prepared, tmp_path, monkeypatch):
+    import hashlib
+    from base64 import b64encode
+    from uuid import uuid4
+
+    from cryptography.fernet import Fernet
+    from test_evaluation_plans import draft, limits
+    from test_qa_evidence import observation, review
+
+    from app.evaluation.datasets import DatasetImport, SourceDeclaration, parse_samples
+    from app.evaluation.dispatch_journal import JournalLimits
+    from app.evaluation.evidence_protection import EvidenceProtection
+    from app.evaluation.material_candidate_store import MaterialCandidateArtifactStore
+    from app.evaluation.plan_repository import PlanCreate
+    from app.evaluation.qa_artifact_store import ResponseArtifactStore
+    from app.evaluation.qa_evidence import EvidenceRepository
+    from app.evaluation.reference_repository import ReferenceRepository
+    from app.evaluation.references import ReferenceContentInput, ReferenceSourceDTO, input_snapshot_hash
+
+    repo, _, project, legacy_plan, clock = prepared
+    legacy_definition = legacy_plan["definition"]
+    dataset = await repo.create_dataset(
+        "owner",
+        project,
+        "V2 revocation retest",
+        "baseline",
+        SourceDeclaration(label="Synthetic", reference="fixture:retest", authorization_basis="Synthetic", attested=True),
+    )
+    samples = parse_samples(DatasetImport(revision=1, format="json", content='[{"sample_id":"q1","input":"Pinned retest input","source_ref":"fixture:q1"}]'))
+    imported = await repo.replace_samples("owner", project, dataset["id"], dataset["revision"], samples)
+    input_revision = await repo.freeze_input_snapshot("owner", project, dataset["id"], imported["revision"], input_snapshot_hash(samples), str(uuid4()))
+    reference_store = MaterialCandidateArtifactStore(tmp_path / "v2-retest-reference-artifacts", b64encode(b"z" * 32))
+    references = ReferenceRepository(repo.sf, reference_store)
+    reference = await references.create_reference_candidate(
+        "owner",
+        project,
+        input_revision["id"],
+        "q1",
+        str(uuid4()),
+        ReferenceContentInput(plain_text="Synthetic retest reference"),
+        ReferenceSourceDTO(label="Synthetic", reference="fixture:gold", authorization_basis="Synthetic", attested=True),
+    )
+    await references.record_reference_decision("owner", project, reference.id, 0, "approved", "Synthetic independent approval", str(uuid4()))
+    reference_set = await references.build_reference_set("owner", project, input_revision["id"], ("q1",), str(uuid4()))
+    plans = []
+    for label in ("V2 retest baseline", "V2 retest followup", "V2 retest second baseline", "V2 retest second followup"):
+        plan_payload = draft(
+            {"id": legacy_definition["request_version_id"], "protected_hash": legacy_definition["request_protected_hash"]},
+            {"id": dataset["id"], "revision": imported["revision"], "content_hash": imported["content_hash"]},
+            limits=limits(request_count=1),
+            version_label=label,
+            input_revision_id=input_revision["id"],
+            input_hash=input_revision["input_hash"],
+            reference_set_id=reference_set.id,
+            reference_set_revision=reference_set.revision,
+            reference_set_hash=reference_set.reference_set_hash,
+            reference_required=True,
+        )
+        plans.append(await repo.create_plan("owner", project, legacy_plan["component_id"], PlanCreate.model_validate(plan_payload)))
+
+    evidence_key = Fernet.generate_key()
+    journal = EvidenceRepository(
+        repo.sf,
+        protection=repo.protection,
+        evidence_protection=EvidenceProtection(evidence_key),
+        response_artifact_store=ResponseArtifactStore(tmp_path / "v2-retest-output-artifacts", evidence_key),
+        clock_ms=lambda: clock["ms"],
+    )
+    summary_repository = SummaryRepository(
+        repo.sf,
+        protection=repo.protection,
+        evidence_protection=journal.evidence_protection,
+        response_artifact_store=journal.response_artifact_store,
+        clock_ms=lambda: clock["ms"],
+    )
+    runs, summaries = [], []
+    for plan in plans:
+        run = await journal.record_run(
+            "owner",
+            project,
+            plan["id"],
+            plan["definition_hash"],
+            JournalLimits(max_response_bytes=128, max_total_response_bytes=129),
+        )
+        ticket = await journal.record_dispatch("owner", project, run["id"], 1, body_bytes=30)
+        await journal.record_request_capture(
+            "owner",
+            project,
+            run["id"],
+            ticket,
+            body_sha256=hashlib.sha256(b"SYNTHETIC_REQUEST").hexdigest(),
+            body_bytes=16,
+            contract_version="qa-json-request.v1",
+        )
+        await journal.record_attempt("owner", project, run["id"], ticket, observation())
+        case = await journal.open_case("owner", project, run["id"], 1)
+        await journal.review_case("owner", project, run["id"], 1, review(case))
+        runs.append(run)
+        summaries.append(await summary_repository.get_summary("owner", project, run["id"]))
+        clock["ms"] += 1000
+
+    repository = RetestRepository(
+        repo.sf,
+        protection=repo.protection,
+        evidence_protection=journal.evidence_protection,
+        clock_ms=journal.clock_ms,
+    )
+    payload = RetestCreate.model_validate(
+        {
+            "baseline": {"run_id": runs[0]["id"], "summary_hash": summaries[0]["summary_hash"]},
+            "retest": {"run_id": runs[1]["id"], "summary_hash": summaries[1]["summary_hash"]},
+            "confirmed": True,
+        }
+    )
+    original_id = uuid4().hex
+    original_archive = await repository.create_retest("owner", project, original_id, payload)
+    assert original_archive["baseline"]["human_pass_rate"]["denominator"] == 1
+    assert original_archive["retest"]["human_pass_rate"]["denominator"] == 1
+
+    assert await repository.get_retest("owner", project, original_id) == original_archive
+    revoked_source_payload = RetestCreate.model_validate(
+        {
+            "baseline": {"run_id": runs[2]["id"], "summary_hash": summaries[2]["summary_hash"]},
+            "retest": {"run_id": runs[3]["id"], "summary_hash": summaries[3]["summary_hash"]},
+            "confirmed": True,
+        }
+    )
+    verify_started = threading.Event()
+    finish_verify = threading.Event()
+    original_verify = repository._verify_pair
+
+    def pause_after_source_snapshot(owner, snapshots, protection, request_payload):
+        verify_started.set()
+        if not finish_verify.wait(timeout=10):
+            raise TimeoutError("retetst verification barrier timed out")
+        return original_verify(owner, snapshots, protection, request_payload)
+
+    monkeypatch.setattr(repository, "_verify_pair", pause_after_source_snapshot)
+    in_flight = asyncio.create_task(repository.create_retest("owner", project, uuid4().hex, revoked_source_payload))
+    try:
+        assert await asyncio.to_thread(verify_started.wait, 10)
+        # The worker captured approved snapshots; revoke while CPU verification is
+        # paused, then require the transaction's source re-read/fence to reject it.
+        await references.record_reference_decision("owner", project, reference.id, 1, "revoked", "Synthetic authorization withdrawn during retest", str(uuid4()))
+    finally:
+        finish_verify.set()
+    with pytest.raises(Conflict):
+        await in_flight
+    assert await repository.get_retest("owner", project, original_id) == original_archive
+
+    with pytest.raises(Conflict):
+        await repository.create_retest("owner", project, uuid4().hex, revoked_source_payload)
+    assert await repository.get_retest("owner", project, original_id) == original_archive
+    async with repo.sf() as session:
+        assert (await session.execute(select(func.count()).select_from(t.retest_archives))).scalar_one() == 1
+        assert (await session.execute(select(func.count()).select_from(t.dispatch_audit).where(t.dispatch_audit.c.action == "retest_archived"))).scalar_one() == 2
+
+
+@pytest.mark.asyncio
 async def test_regressions_and_all_samples_remain_in_denominator(captured):
     first, second = await pair(captured)
     repo, _, project, _, _, _, _ = captured
@@ -113,6 +272,45 @@ async def test_benchmark_contract_is_exact(mismatch):
     other[mismatch] = "different"
     with pytest.raises(Conflict):
         _same_benchmark(definition, other)
+
+
+@pytest.mark.parametrize(
+    "binding_key",
+    [
+        "input_revision_id",
+        "input_hash",
+        "reference_set_id",
+        "reference_set_revision",
+        "reference_set_hash",
+        "reference_required",
+    ],
+)
+def test_v2_retest_benchmark_pins_dual_snapshot_binding(binding_key):
+    from copy import deepcopy
+
+    from app.evaluation.qa_retests import _same_benchmark
+
+    legacy = {
+        "schema": "qa-json-plan.v1",
+        **{key: {"synthetic": key} for key in ("project_id", "component_id", "dataset_id", "dataset_revision", "dataset_hash", "dataset_purpose", "binding", "limits", "response_mode", "sample_order", "evaluation_policy", "preflight")},
+    }
+    v2 = {
+        **legacy,
+        "schema": "qa-json-plan.v3",
+        "input_revision_id": "input-r1",
+        "input_hash": "a" * 64,
+        "reference_set_id": "refs-r1",
+        "reference_set_revision": 1,
+        "reference_set_hash": "b" * 64,
+        "reference_required": True,
+    }
+    assert _same_benchmark(v2, deepcopy(v2))["input_revision_id"] == "input-r1"
+    with pytest.raises(Conflict):
+        _same_benchmark(legacy, v2)
+    changed = deepcopy(v2)
+    changed[binding_key] = "different-binding"
+    with pytest.raises(Conflict):
+        _same_benchmark(v2, changed)
 
 
 @pytest.mark.asyncio
@@ -239,7 +437,7 @@ async def test_additive_upgrade_preserves_reports_all_prior_rows_and_harness(cap
     async with engine.connect() as conn:
         after = {table.name: [dict(row) for row in (await conn.execute(select(*(column for column in table.c if column.name != "result_revision")) if table is t.projects else select(table))).mappings()] for table in preserved}
         assert after == before
-        assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0033"
+        assert (await conn.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0034"
         assert (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one() == "synthetic_harness"
     assert await archives(repo).get_archive("owner", project, saved["id"]) == saved
 
@@ -284,7 +482,7 @@ async def test_distinct_component_or_frozen_dataset_never_comparable(captured):
     dataset = await repo.create_dataset("owner", project, "Synthetic other data", "acceptance", SourceDeclaration(label="Synthetic", reference="synthetic://local", authorization_basis="Synthetic", attested=True))
     dataset = await repo.replace_samples("owner", project, dataset["id"], dataset["revision"], [QASample(sample_id=key, input="SYNTHETIC_INPUT", expected="SYNTHETIC_GOLD", source_ref="synthetic://local") for key in ("a", "z")])
     dataset = await repo.freeze("owner", project, dataset["id"], dataset["revision"], dataset["content_hash"])
-    settings = {key: plan["definition"][key] for key in PlanCreate.model_fields if key != "confirmed"}
+    settings = {key: plan["definition"][key] for key in PlanCreate.model_fields if key != "confirmed" and key in plan["definition"]}
     for comp, changes in (
         (component["id"], {"request_version_id": version["id"], "request_protected_hash": version["protected_hash"]}),
         (plan["component_id"], {"dataset_id": dataset["id"], "dataset_revision": dataset["revision"], "dataset_hash": dataset["content_hash"]}),

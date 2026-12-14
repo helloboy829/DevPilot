@@ -159,7 +159,7 @@ async def test_api_generated_browser_bundle_and_stored_fixture_contract(api, mon
     for item in fixtures:
         r = dict(item["receipt"])
         receipt_hash = r.pop("receipt_hash")
-        assert ExportReceipt.model_validate(r).model_dump(by_alias=True) == r
+        assert ExportReceipt.model_validate(r).model_dump(by_alias=True, exclude_none=True) == r
         request_hash = fingerprint(ExportCreate.model_validate(item["request"]).model_dump())
         assert receipt_hash == fingerprint({"owner_id": r["grant"]["owner_id"], "request_hash": request_hash, "document": r})
         data = base64.b64decode(item["bundle_base64"], validate=True)

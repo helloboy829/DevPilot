@@ -449,6 +449,7 @@ async def langgraph_runtime(app: FastAPI, startup_config: AppConfig) -> AsyncGen
         app.state.evaluation_external_qa_repo = None
         app.state.evaluation_material_repo = None
         app.state.evaluation_material_candidate_repo = None
+        app.state.evaluation_reference_repo = None
         from app.evaluation.material_artifact_store import MaterialArtifactStore
 
         try:
@@ -467,6 +468,9 @@ async def langgraph_runtime(app: FastAPI, startup_config: AppConfig) -> AsyncGen
                 from app.evaluation.material_candidate_repository import MaterialCandidateRepository
 
                 app.state.evaluation_material_candidate_repo = MaterialCandidateRepository(sf, app.state.evaluation_material_candidate_store)
+                from app.evaluation.reference_repository import ReferenceRepository
+
+                app.state.evaluation_reference_repo = ReferenceRepository(sf, app.state.evaluation_material_candidate_store)
             app.state.evaluation_repo = EvaluationRepository(sf)
             from app.evaluation.authorized_exports import ExportPolicy, ExportRepository
 

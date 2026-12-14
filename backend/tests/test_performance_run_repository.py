@@ -4,7 +4,9 @@ import asyncio
 import hashlib
 import threading
 import time
+from base64 import b64encode
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from alembic import command
@@ -18,12 +20,16 @@ from test_evaluation_plans import draft, limits
 from app.evaluation import performance_run_repository as performance_run_repository_module
 from app.evaluation import schema
 from app.evaluation import tables as t
-from app.evaluation.performance_run_repository import PerformanceRunRepository
+from app.evaluation.datasets import DatasetImport, QASample, SourceDeclaration, parse_samples
+from app.evaluation.material_candidate_store import MaterialCandidateArtifactStore
+from app.evaluation.performance_run_repository import ExecutionSnapshotInvalid, PerformanceRunRepository
 from app.evaluation.performance_scenario_repository import PerformanceScenarioRepository
 from app.evaluation.performance_scenarios import PerformanceProfile
 from app.evaluation.plans import PlanCreate
 from app.evaluation.qa_artifact_store import ResponseArtifactStore
 from app.evaluation.qa_evidence import EvidenceAccessCreate
+from app.evaluation.reference_repository import ReferenceRepository
+from app.evaluation.references import ReferenceContentInput, ReferenceSourceDTO, input_snapshot_hash
 from app.evaluation.repository import Conflict, NotFound
 
 
@@ -709,6 +715,83 @@ async def test_ack_rejects_expired_lease_without_reserving_artifact(prepared):
         artifact = (await session.execute(select(t.performance_response_artifacts).where(t.performance_response_artifacts.c.run_id == run["id"], t.performance_response_artifacts.c.ordinal == 0))).first()
     assert dispatch["state"] == "pending"
     assert artifact is None
+
+
+@pytest.mark.asyncio
+async def test_v2_performance_execution_renders_only_pinned_inputs_and_rejects_revocation(prepared):
+    repo, _, project_id, source_plan, _ = prepared
+    source = source_plan["definition"]
+    component_id = source_plan["component_id"]
+    dataset = await repo.create_dataset(
+        "owner",
+        project_id,
+        "v2 performance run",
+        "baseline",
+        SourceDeclaration(label="Synthetic", reference="fixture:perf-run", authorization_basis="Synthetic", attested=True),
+    )
+    pinned_samples = [
+        QASample(sample_id="q1", input="Pinned performance input", source_ref="fixture:q1"),
+    ]
+    imported = await repo.replace_samples("owner", project_id, dataset["id"], dataset["revision"], pinned_samples)
+    input_revision = await repo.freeze_input_snapshot(
+        "owner",
+        project_id,
+        dataset["id"],
+        imported["revision"],
+        input_snapshot_hash(pinned_samples),
+        str(uuid4()),
+    )
+    artifact_store = MaterialCandidateArtifactStore(
+        Path(repo.sf.kw["bind"].url.database).parent / "performance-run-v2-artifacts",
+        b64encode(b"v" * 32),
+    )
+    references = ReferenceRepository(repo.sf, artifact_store)
+    reference = await references.create_reference_candidate(
+        "owner",
+        project_id,
+        input_revision["id"],
+        "q1",
+        str(uuid4()),
+        ReferenceContentInput(plain_text="PRIVATE_PERFORMANCE_GOLD"),
+        ReferenceSourceDTO(label="Synthetic", reference="fixture:gold", authorization_basis="Synthetic", attested=True),
+    )
+    await references.record_reference_decision("owner", project_id, reference.id, 0, "approved", "Independent synthetic approval", str(uuid4()))
+    reference_set = await references.build_reference_set("owner", project_id, input_revision["id"], ("q1",), str(uuid4()))
+    plan_payload = draft(
+        {"id": source["request_version_id"], "protected_hash": source["request_protected_hash"]},
+        {"id": dataset["id"], "revision": imported["revision"], "content_hash": imported["content_hash"]},
+        limits=limits(mode="performance", request_count=3),
+        input_revision_id=input_revision["id"],
+        input_hash=input_revision["input_hash"],
+        reference_set_id=reference_set.id,
+        reference_set_revision=reference_set.revision,
+        reference_set_hash=reference_set.reference_set_hash,
+        reference_required=True,
+    )
+    plan = await repo.create_plan("owner", project_id, component_id, PlanCreate.model_validate(plan_payload))
+    scenario = await PerformanceScenarioRepository(repo.sf).create("owner", project_id, component_id, plan["id"], profile(measured_request_count=3))
+    await repo.replace_samples(
+        "owner",
+        project_id,
+        dataset["id"],
+        imported["revision"],
+        parse_samples(DatasetImport(revision=1, format="json", content='[{"sample_id":"q1","input":"MUTABLE_DRAFT_REPLACEMENT","source_ref":"fixture:changed","expected":"MUTABLE_GOLD"}]')),
+    )
+    runs = PerformanceRunRepository(repo.sf, request_protection=repo.protection)
+    run = await runs.create_run("owner", project_id, scenario["id"], scenario["definition_hash"], confirmed=True)
+    await runs.admit_run("owner", project_id, run["id"], confirmed=True)
+
+    snapshot = await runs.get_execution_snapshot("owner", project_id, run["id"])
+    bodies = [request.body for request in snapshot["requests"].values()]
+    assert len(bodies) == 1
+    assert "Pinned performance input" in bodies[0]
+    assert "MUTABLE_DRAFT_REPLACEMENT" not in bodies[0]
+    assert "PRIVATE_PERFORMANCE_GOLD" not in "".join(bodies)
+
+    await references.record_reference_decision("owner", project_id, reference.id, 1, "revoked", "Synthetic source withdrawn", str(uuid4()))
+    with pytest.raises(ExecutionSnapshotInvalid):
+        await runs.get_execution_snapshot("owner", project_id, run["id"])
+    assert all(item["state"] == "pending" for item in await runs.list_dispatches("owner", project_id, run["id"]))
 
 
 @pytest.mark.asyncio

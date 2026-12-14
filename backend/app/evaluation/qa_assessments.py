@@ -42,6 +42,9 @@ class AssessmentCreate(StrictDTO):
 class AssessmentRepository(ReviewTaskRepository, SummaryRepository):
     async def _assessment_snapshot(self, session, owner, project_id, run_id, *, run=None):
         source = await self._summary_snapshot(session, owner, project_id, run_id, run=run, include_owner_reviews=False)
+        resolved = source.get("resolved_snapshots")
+        if resolved is not None and "revoked" in resolved["reference_status_by_sample"].values():
+            raise Conflict
         source["tasks"] = [dict(r) for r in (await session.execute(select(t.review_tasks).where(t.review_tasks.c.run_id == run_id).order_by(t.review_tasks.c.id).limit(10001))).mappings()]
         if len(source["tasks"]) > 10000:
             raise Conflict

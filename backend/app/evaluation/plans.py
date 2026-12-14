@@ -37,6 +37,12 @@ class PlanSettings(StrictDTO):
     dataset_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     dataset_revision: int = Field(ge=1)
     dataset_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    input_revision_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    input_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    reference_set_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    reference_set_revision: int | None = Field(default=None, ge=1)
+    reference_set_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    reference_required: bool | None = None
     binding: dict
     limits: PlanLimits
     response_mode: Literal["json_text"]
@@ -52,6 +58,19 @@ class PlanSettings(StrictDTO):
     @classmethod
     def checked_binding(cls, value):
         return QAJSONBinding.from_dict(value).to_dict()
+
+    @model_validator(mode="after")
+    def consistent_snapshot_binding(self):
+        input_values = (self.input_revision_id, self.input_hash)
+        if any(value is not None for value in input_values) and any(value is None for value in input_values):
+            raise ValueError("Input snapshot id and hash must be supplied together")
+        reference_values = (self.reference_set_id, self.reference_set_revision, self.reference_set_hash)
+        has_reference_set = any(value is not None for value in reference_values)
+        if has_reference_set and (self.input_revision_id is None or any(value is None for value in reference_values)):
+            raise ValueError("Reference set binding requires a complete input snapshot binding")
+        if self.reference_required is True and not has_reference_set:
+            raise ValueError("Reference-dependent plans require an approved reference set")
+        return self
 
 
 class PlanCreate(PlanSettings):
@@ -113,4 +132,32 @@ class AcceptancePlanDefinition(PlanDefinition):
     def effectiveness_only(self):
         if self.limits.mode != "effectiveness":
             raise ValueError("Effectiveness criteria require effectiveness mode")
+        return self
+
+
+class SnapshotPlanDefinition(PlanDefinition):
+    """New v2 dual-snapshot binding; the v1 definition contract remains unchanged."""
+
+    schema_version: Literal["qa-json-plan.v3"] = Field(alias="schema")
+    input_snapshot_schema_version: Literal["qa-input-snapshot.v2"]
+    reference_set_schema_version: Literal["qa-reference-set.v2"] | None = None
+
+    @model_validator(mode="after")
+    def explicit_snapshot_versions(self):
+        if (self.reference_set_id is None) != (self.reference_set_schema_version is None):
+            raise ValueError("Reference set schema version must match the reference binding")
+        return self
+
+
+class SnapshotAcceptancePlanDefinition(AcceptancePlanDefinition):
+    """Acceptance plan with a v2 input/reference snapshot binding."""
+
+    schema_version: Literal["qa-json-plan.v4"] = Field(alias="schema")
+    input_snapshot_schema_version: Literal["qa-input-snapshot.v2"]
+    reference_set_schema_version: Literal["qa-reference-set.v2"] | None = None
+
+    @model_validator(mode="after")
+    def explicit_snapshot_versions(self):
+        if (self.reference_set_id is None) != (self.reference_set_schema_version is None):
+            raise ValueError("Reference set schema version must match the reference binding")
         return self

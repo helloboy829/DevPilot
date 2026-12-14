@@ -23,6 +23,7 @@ from sqlalchemy.exc import DBAPIError
 from app.evaluation import tables as t
 from app.evaluation.datasets import StrictDTO
 from app.evaluation.plan_repository import PlanRepository
+from app.evaluation.plan_snapshots import resolve_plan_snapshots
 from app.evaluation.repository import Conflict, NotFound
 
 
@@ -128,9 +129,13 @@ class DispatchJournalRepository(PlanRepository):
             raise Conflict
         definition = plan["definition"]
         dataset = await self._dataset(session, owner, project_id, plan["dataset_id"])
-        if dataset["status"] != "frozen" or dataset["revision"] != definition["dataset_revision"] or dataset["content_hash"] != definition["dataset_hash"]:
-            raise Conflict
-        sample_ids = sorted((await session.execute(select(t.samples.c.sample_id).where(t.samples.c.dataset_id == dataset["id"]).limit(501))).scalars())
+        resolved = await resolve_plan_snapshots(session, project_id, definition)
+        if resolved is None:
+            if dataset["status"] != "frozen" or dataset["revision"] != definition["dataset_revision"] or dataset["content_hash"] != definition["dataset_hash"]:
+                raise Conflict
+            sample_ids = sorted((await session.execute(select(t.samples.c.sample_id).where(t.samples.c.dataset_id == dataset["id"]).limit(501))).scalars())
+        else:
+            sample_ids = list(resolved["input_sample_ids"])
         if len(sample_ids) != definition["preflight"]["sample_count"] or not sample_ids:
             raise Conflict
         at = self._time()

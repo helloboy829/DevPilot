@@ -1,5 +1,9 @@
 import type { DatasetVersion } from "@/core/datasets/types";
-import type { PlanCreate, PlanLimits } from "@/core/evaluation/plan-types";
+import type {
+  PlanCreate,
+  PlanLimits,
+  PlanSnapshotBinding,
+} from "@/core/evaluation/plan-types";
 import type { RequestVersionMetadata } from "@/core/evaluation/request-version-types";
 
 export interface PlanForm {
@@ -69,6 +73,7 @@ export function buildPlanPayload(
   request: RequestVersionMetadata | undefined,
   dataset: DatasetVersion | undefined,
   confirmed: boolean,
+  snapshot?: PlanSnapshotBinding,
 ): PlanCreate {
   const id = /^[A-Za-z0-9_-]{1,64}$/;
   const hash = /^[0-9a-f]{64}$/;
@@ -82,7 +87,7 @@ export function buildPlanPayload(
     request.component_id !== componentId ||
     dataset.project_id !== projectId ||
     request.scope !== "request_definition_only" ||
-    dataset.status !== "frozen" ||
+    (!snapshot && dataset.status !== "frozen") ||
     !id.test(request.id) ||
     !id.test(dataset.id) ||
     !hash.test(request.protected_hash) ||
@@ -92,7 +97,21 @@ export function buildPlanPayload(
     dataset.revision < 1 ||
     !Number.isSafeInteger(dataset.sample_count) ||
     dataset.sample_count < 1 ||
-    dataset.sample_count > 500
+    dataset.sample_count > 500 ||
+    (snapshot !== undefined &&
+      (!id.test(snapshot.input_revision_id) ||
+        !hash.test(snapshot.input_hash) ||
+        (snapshot.reference_set_id === undefined) !==
+          (snapshot.reference_set_revision === undefined) ||
+        (snapshot.reference_set_id === undefined) !==
+          (snapshot.reference_set_hash === undefined) ||
+        (snapshot.reference_set_id !== undefined &&
+          (!id.test(snapshot.reference_set_id) ||
+            !hash.test(snapshot.reference_set_hash!) ||
+            !Number.isSafeInteger(snapshot.reference_set_revision) ||
+            snapshot.reference_set_revision! < 1)) ||
+        (snapshot.reference_required === true &&
+          snapshot.reference_set_id === undefined)))
   )
     return invalid();
   const label = form.versionLabel.trim();
@@ -125,6 +144,7 @@ export function buildPlanPayload(
   }
   return {
     ...(acceptance ? { acceptance_criteria: acceptance } : {}),
+    ...(snapshot ?? {}),
     version_label: label,
     request_version_id: request.id,
     request_protected_hash: request.protected_hash,

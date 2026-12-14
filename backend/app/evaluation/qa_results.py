@@ -10,6 +10,7 @@ from sqlalchemy import case as sql_case
 
 from app.evaluation import tables as t
 from app.evaluation.plan_repository import PlanRepository
+from app.evaluation.plan_snapshots import resolve_plan_snapshots
 from app.evaluation.qa_result_cursor import InvalidResultCursor, StaleResultCursor, decode_cursor, encode_cursor
 from app.evaluation.repository import Conflict, NotFound
 
@@ -84,15 +85,16 @@ class ResultRepository(PlanRepository):
         if definition["limits"]["mode"] != "effectiveness" or run["plan_hash"] != plan["definition_hash"]:
             raise NotFound
         dataset = await self._dataset(session, owner, project_id, plan["dataset_id"])
-        if dataset["status"] != "frozen" or dataset["revision"] != definition["dataset_revision"] or dataset["content_hash"] != definition["dataset_hash"]:
-            raise Conflict
-        sample_count = await session.scalar(select(func.count()).select_from(t.samples).where(t.samples.c.dataset_id == dataset["id"]))
-        if not sample_count or sample_count != dataset["sample_count"]:
-            raise Conflict
-        if definition["limits"]["request_count"] != sample_count:
-            raise Conflict
-        snapshot_hash = self._digest(
-            {
+        resolved = await resolve_plan_snapshots(session, project_id, definition, historical=True)
+        if resolved is None:
+            if dataset["status"] != "frozen" or dataset["revision"] != definition["dataset_revision"] or dataset["content_hash"] != definition["dataset_hash"]:
+                raise Conflict
+            sample_count = await session.scalar(select(func.count()).select_from(t.samples).where(t.samples.c.dataset_id == dataset["id"]))
+            if not sample_count or sample_count != dataset["sample_count"]:
+                raise Conflict
+            if definition["limits"]["request_count"] != sample_count:
+                raise Conflict
+            snapshot_document = {
                 "schema": "effectiveness-run-snapshot.v1",
                 "project_id": project_id,
                 "run_id": run_id,
@@ -103,8 +105,25 @@ class ResultRepository(PlanRepository):
                 "dataset_hash": dataset["content_hash"],
                 "sample_count": sample_count,
             }
-        )
-        return run, plan, dataset, sample_count, snapshot_hash
+        else:
+            sample_count = len(resolved["input_sample_ids"])
+            if not sample_count or definition["limits"]["request_count"] != sample_count:
+                raise Conflict
+            snapshot_document = {
+                "schema": "effectiveness-run-snapshot.v2",
+                "project_id": project_id,
+                "run_id": run_id,
+                "plan_id": plan["id"],
+                "plan_hash": plan["definition_hash"],
+                "dataset_id": dataset["id"],
+                "input_revision_id": definition["input_revision_id"],
+                "input_hash": definition["input_hash"],
+                "reference_set_id": definition.get("reference_set_id"),
+                "reference_set_hash": definition.get("reference_set_hash"),
+                "sample_count": sample_count,
+            }
+        snapshot_hash = self._digest(snapshot_document)
+        return run, plan, dataset, sample_count, snapshot_hash, resolved
 
     @staticmethod
     def _case_source(dataset_id):
@@ -152,20 +171,22 @@ class ResultRepository(PlanRepository):
             raise NotFound
         return self._digest({"snapshot_hash": snapshot_hash, "run_revision": revision})
 
-    async def _case_projection(self, session, run, dataset, case_rows, snapshot_hash):
+    async def _case_projection(self, session, run, dataset, case_rows, snapshot_hash, *, reference_status_by_sample=None):
         expected_sample_by_ordinal = dict(case_rows)
         ordinals = tuple(expected_sample_by_ordinal)
         sample_ids = tuple(expected_sample_by_ordinal.values())
-        references = set(
-            (
-                await session.execute(
-                    select(t.references.c.sample_id).where(
-                        t.references.c.dataset_id == dataset["id"],
-                        t.references.c.sample_id.in_(sample_ids),
+        if reference_status_by_sample is None:
+            provided_references = set(
+                (
+                    await session.execute(
+                        select(t.references.c.sample_id).where(
+                            t.references.c.dataset_id == dataset["id"],
+                            t.references.c.sample_id.in_(sample_ids),
+                        )
                     )
-                )
-            ).scalars()
-        )
+                ).scalars()
+            )
+            reference_status_by_sample = {sample_id: "provided" if sample_id in provided_references else "absent" for sample_id in sample_ids}
         dispatch_rows = (
             (
                 await session.execute(
@@ -211,7 +232,7 @@ class ResultRepository(PlanRepository):
                 "case_id": sample_id,
                 "ordinal": ordinal,
                 "integrity_status": integrity,
-                "reference_status": "provided" if sample_id in references else "absent",
+                "reference_status": reference_status_by_sample.get(sample_id, "not_provided"),
                 "dispatch_state": row["state"] if valid else None,
                 "kind": row["kind"] if valid else None,
                 "http_status": row["http_status"] if valid else None,
@@ -236,9 +257,14 @@ class ResultRepository(PlanRepository):
         return items, version
 
     async def _run_projection(self, session, owner, project_id, run_id):
-        run, plan, dataset, sample_count, snapshot_hash = await self._run_context(session, owner, project_id, run_id)
-        sample_ids = list((await session.execute(select(t.samples.c.sample_id).where(t.samples.c.dataset_id == dataset["id"]).order_by(t.samples.c.sample_id))).scalars())
-        cases, case_version = await self._case_projection(session, run, dataset, tuple(enumerate(sample_ids, start=1)), snapshot_hash)
+        run, plan, dataset, sample_count, snapshot_hash, resolved = await self._run_context(session, owner, project_id, run_id)
+        if resolved is None:
+            sample_ids = list((await session.execute(select(t.samples.c.sample_id).where(t.samples.c.dataset_id == dataset["id"]).order_by(t.samples.c.sample_id))).scalars())
+            reference_status_by_sample = None
+        else:
+            sample_ids = list(resolved["input_sample_ids"])
+            reference_status_by_sample = resolved["reference_status_by_sample"]
+        cases, case_version = await self._case_projection(session, run, dataset, tuple(enumerate(sample_ids, start=1)), snapshot_hash, reference_status_by_sample=reference_status_by_sample)
         technical_counts = {}
         blockers = set()
         for case in cases:
@@ -284,7 +310,63 @@ class ResultRepository(PlanRepository):
         return result
 
     async def _run_summary_projection(self, session, owner, project_id, run, plan):
-        run_context, _, dataset, sample_count, snapshot_hash = await self._run_context(session, owner, project_id, run["id"])
+        run_context, _, dataset, sample_count, snapshot_hash, resolved = await self._run_context(session, owner, project_id, run["id"])
+        if resolved is not None:
+            case_ids = list(resolved["input_sample_ids"])
+            rows, _ = await self._case_projection(
+                session,
+                run_context,
+                dataset,
+                tuple(enumerate(case_ids, start=1)),
+                snapshot_hash,
+                reference_status_by_sample=resolved["reference_status_by_sample"],
+            )
+            technical_counts = {}
+            for case in rows:
+                state = case["integrity_status"] if case["integrity_status"] != "complete" else case["dispatch_state"] or "unknown"
+                technical_counts[state] = technical_counts.get(state, 0) + 1
+            blockers = set()
+            for state_name in technical_counts:
+                if state_name in {"missing_dispatch", "sample_mismatch"}:
+                    blockers.add("dispatch_integrity_incomplete")
+                if state_name == "delivery_unknown":
+                    blockers.add("delivery_unknown")
+                elif state_name in {"pending", "dispatched", "not_dispatched", "unknown"}:
+                    blockers.add("dispatch_incomplete")
+            if run["status"] == "recording":
+                blockers.add("collection_not_finished")
+            elif run["status"] == "interrupted":
+                blockers.add("run_interrupted")
+            return {
+                "scope": "effectiveness_run_summary.v2",
+                "run_id": run["id"],
+                "project_id": project_id,
+                "plan_id": plan["id"],
+                "plan_hash": plan["definition_hash"],
+                "component_id": plan["component_id"],
+                "request_version_id": plan["request_version_id"],
+                "dataset_id": dataset["id"],
+                "dataset_revision": plan["definition"]["dataset_revision"],
+                "dataset_hash": plan["definition"]["dataset_hash"],
+                "input_revision_id": plan["definition"]["input_revision_id"],
+                "input_hash": plan["definition"]["input_hash"],
+                "reference_set_id": plan["definition"].get("reference_set_id"),
+                "reference_set_hash": plan["definition"].get("reference_set_hash"),
+                "reference_counts": dict(sorted({status: sum(1 for item_status in resolved["reference_status_by_sample"].values() if item_status == status) for status in set(resolved["reference_status_by_sample"].values())}.items())),
+                "status": run["status"],
+                "started_at_ms": run["started_at_ms"],
+                "finished_at_ms": run["finished_at_ms"],
+                "stop_reason": run["stop_reason"],
+                "request_count": run["request_count"],
+                "concurrency": run["concurrency"],
+                "case_count": sample_count,
+                "snapshot_hash": snapshot_hash,
+                "result_version": self._digest({"run_revision": run_context["revision"], "snapshot_hash": snapshot_hash}),
+                "technical_counts": dict(sorted(technical_counts.items())),
+                "assessment_status": "NOT_EVALUATED",
+                "verdict": "BLOCKED" if blockers else "NOT_EVALUATED",
+                "blockers": sorted(blockers),
+            }
         source = self._case_source(dataset["id"])
         dispatch = t.dispatches.alias("summary_dispatch")
         valid_dispatch = dispatch.c.sample_id == source.c.case_id
@@ -449,7 +531,7 @@ class ResultRepository(PlanRepository):
         limit = self._limit(limit)
         filters = self._filters(filters)
         async with self.sf() as session:
-            run, _, dataset, sample_count, snapshot_hash = await self._run_context(session, owner, project_id, run_id)
+            run, _, dataset, sample_count, snapshot_hash, resolved = await self._run_context(session, owner, project_id, run_id)
             result_version = self._digest({"snapshot_hash": snapshot_hash, "run_revision": run["revision"]})
             binding = {
                 "actor_id": owner,
@@ -477,14 +559,37 @@ class ResultRepository(PlanRepository):
                     raise InvalidResultCursor from None
                 if type(after_ordinal) is not int or after_ordinal < 1:
                     raise InvalidResultCursor
-            source = self._case_source(dataset["id"])
-            from_clause, criteria = self._case_filters(source, run_id, filters)
-            matched_total = await session.scalar(select(func.count()).select_from(from_clause).where(*criteria))
-            page_rows = (await session.execute(select(source.c.ordinal, source.c.case_id).select_from(from_clause).where(*criteria, source.c.ordinal > after_ordinal).order_by(source.c.ordinal).limit(limit + 1))).all()
-            page_candidates = [(row.ordinal, row.case_id) for row in page_rows]
-            page_candidates = page_candidates[: limit + 1]
-            page_rows_to_project = page_candidates[:limit]
-            page_items, _ = await self._case_projection(session, run, dataset, page_rows_to_project, snapshot_hash)
+            if resolved is None:
+                source = self._case_source(dataset["id"])
+                from_clause, criteria = self._case_filters(source, run_id, filters)
+                matched_total = await session.scalar(select(func.count()).select_from(from_clause).where(*criteria))
+                page_rows = (await session.execute(select(source.c.ordinal, source.c.case_id).select_from(from_clause).where(*criteria, source.c.ordinal > after_ordinal).order_by(source.c.ordinal).limit(limit + 1))).all()
+                page_candidates = [(row.ordinal, row.case_id) for row in page_rows]
+                page_candidates = page_candidates[: limit + 1]
+                page_rows_to_project = page_candidates[:limit]
+                page_items, _ = await self._case_projection(session, run, dataset, page_rows_to_project, snapshot_hash)
+            else:
+                all_case_rows = tuple(enumerate(resolved["input_sample_ids"], start=1))
+                projected, _ = await self._case_projection(
+                    session,
+                    run,
+                    dataset,
+                    all_case_rows,
+                    snapshot_hash,
+                    reference_status_by_sample=resolved["reference_status_by_sample"],
+                )
+
+                def matches(item):
+                    for name, value in filters.items():
+                        if item.get(name) != value:
+                            return False
+                    return True
+
+                matched = [item for item in projected if matches(item)]
+                matched_total = len(matched)
+                page_items = [item for item in matched if item["ordinal"] > after_ordinal][: limit + 1]
+                page_candidates = [(item["ordinal"], item["case_id"]) for item in page_items]
+                page_items = page_items[:limit]
             current_revision = await session.scalar(select(t.dispatch_runs.c.revision).where(t.dispatch_runs.c.id == run_id))
             if current_revision != run["revision"]:
                 raise StaleResultCursor
@@ -506,13 +611,27 @@ class ResultRepository(PlanRepository):
         if type(case_id) is not str or not case_id:
             raise NotFound
         async with self.sf() as session:
-            run, _, dataset, _, snapshot_hash = await self._run_context(session, owner, project_id, run_id)
-            exists = await session.scalar(select(t.samples.c.sample_id).where(t.samples.c.dataset_id == dataset["id"], t.samples.c.sample_id == case_id))
-            if exists is None:
-                raise NotFound from None
-            ordinal = await session.scalar(select(func.count()).select_from(t.samples).where(t.samples.c.dataset_id == dataset["id"], t.samples.c.sample_id <= case_id))
+            run, _, dataset, _, snapshot_hash, resolved = await self._run_context(session, owner, project_id, run_id)
+            if resolved is None:
+                exists = await session.scalar(select(t.samples.c.sample_id).where(t.samples.c.dataset_id == dataset["id"], t.samples.c.sample_id == case_id))
+                if exists is None:
+                    raise NotFound from None
+                ordinal = await session.scalar(select(func.count()).select_from(t.samples).where(t.samples.c.dataset_id == dataset["id"], t.samples.c.sample_id <= case_id))
+                items, _ = await self._case_projection(session, run, dataset, ((ordinal, case_id),), snapshot_hash)
+            else:
+                try:
+                    ordinal = resolved["input_sample_ids"].index(case_id) + 1
+                except ValueError:
+                    raise NotFound from None
+                items, _ = await self._case_projection(
+                    session,
+                    run,
+                    dataset,
+                    ((ordinal, case_id),),
+                    snapshot_hash,
+                    reference_status_by_sample=resolved["reference_status_by_sample"],
+                )
             result_version = self._digest({"snapshot_hash": snapshot_hash, "run_revision": run["revision"]})
-            items, _ = await self._case_projection(session, run, dataset, ((ordinal, case_id),), snapshot_hash)
             current_revision = await session.scalar(select(t.dispatch_runs.c.revision).where(t.dispatch_runs.c.id == run_id))
             if current_revision != run["revision"]:
                 raise StaleResultCursor

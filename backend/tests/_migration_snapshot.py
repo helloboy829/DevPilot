@@ -2,6 +2,19 @@
 
 from sqlalchemy import MetaData, Table, inspect, select
 
+DAT02_TABLES = {
+    "evaluation_input_revisions",
+    "evaluation_input_revision_samples",
+    "evaluation_reference_revisions",
+    "evaluation_reference_decisions",
+    "evaluation_reference_sets",
+    "evaluation_reference_set_items",
+    "evaluation_reference_access_audit",
+    "evaluation_dat02_operations",
+    "evaluation_dat02_operation_claims",
+    "evaluation_submission_snapshot_bindings",
+}
+
 
 def snapshot_rows(connection, tables):
     names = set(inspect(connection).get_table_names())

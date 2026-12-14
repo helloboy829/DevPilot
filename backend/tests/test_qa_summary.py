@@ -156,7 +156,7 @@ async def test_performance_repetitions_cannot_masquerade_as_effectiveness(captur
 
     repo, _, project, plan, _, _, _ = captured
     definition = plan["definition"]
-    fields = {name: definition[name] for name in PlanCreate.model_fields if name != "confirmed"}
+    fields = {name: definition[name] for name in PlanCreate.model_fields if name != "confirmed" and name in definition}
     fields.update(version_label="Synthetic performance", confirmed=True, limits={**definition["limits"], "mode": "performance", "request_count": 4})
     perf = await repo.create_plan("owner", project, plan["component_id"], PlanCreate.model_validate(fields))
     run = await repo.record_run("owner", project, perf["id"], perf["definition_hash"], JournalLimits(max_response_bytes=128, max_total_response_bytes=516))
