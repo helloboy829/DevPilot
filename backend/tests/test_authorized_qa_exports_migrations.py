@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from _migration_snapshot import DAT02_TABLES, snapshot_rows
+from _migration_snapshot import DAT02_TABLES, DAT03B_TABLES, snapshot_rows
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
@@ -65,6 +65,7 @@ APP_TABLES = [
         t.performance_evidence_access_grants.name,
     }
     | DAT02_TABLES
+    | DAT03B_TABLES
 ]
 OLD = [ComponentRow.__table__, UserRow.__table__, *[table for table in APP_TABLES if table.name not in NEW]]
 

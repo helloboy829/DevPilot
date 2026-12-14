@@ -467,7 +467,7 @@ async def langgraph_runtime(app: FastAPI, startup_config: AppConfig) -> AsyncGen
             if app.state.evaluation_material_candidate_store is not None:
                 from app.evaluation.material_candidate_repository import MaterialCandidateRepository
 
-                app.state.evaluation_material_candidate_repo = MaterialCandidateRepository(sf, app.state.evaluation_material_candidate_store)
+                app.state.evaluation_material_candidate_repo = MaterialCandidateRepository(sf, app.state.evaluation_material_candidate_store, app.state.evaluation_material_store)
                 from app.evaluation.reference_repository import ReferenceRepository
 
                 app.state.evaluation_reference_repo = ReferenceRepository(sf, app.state.evaluation_material_candidate_store)

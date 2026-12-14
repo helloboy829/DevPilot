@@ -1415,6 +1415,126 @@ material_candidate_operations = Table(
     CheckConstraint("length(owner_id) BETWEEN 1 AND 64", name="ck_material_candidate_operation_owner"),
 )
 
+# DAT-03B human review and single-project archive records are append-only.
+material_candidate_review_decisions = Table(
+    "evaluation_material_candidate_review_decisions",
+    metadata,
+    Column("id", String(32), primary_key=True),
+    Column("operation_id", String(36), nullable=False, unique=True),
+    Column("batch_id", String(32), nullable=False),
+    Column("component_id", String(80), nullable=False),
+    Column("revision", Integer, nullable=False),
+    Column("owner_id", String(64), nullable=False),
+    Column("decision", String(24), nullable=False),
+    Column("candidate_revision_id", String(32)),
+    Column("candidate_revision", Integer),
+    Column("candidate_sha256", String(64)),
+    Column("quality_report_sha256", String(64)),
+    Column("project_id", String(64)),
+    Column("project_component_id", String(64)),
+    Column("reason", String(1000), nullable=False),
+    Column("actor_id", String(64), nullable=False),
+    Column("request_sha256", String(64), nullable=False),
+    Column("receipt_sha256", String(64), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    ForeignKeyConstraint(["batch_id", "owner_id"], ["evaluation_material_batches.id", "evaluation_material_batches.owner_id"], name="fk_material_review_batch_owner"),
+    ForeignKeyConstraint(["batch_id", "component_id"], ["evaluation_material_components.batch_id", "evaluation_material_components.component_id"], name="fk_material_review_component"),
+    ForeignKeyConstraint(["candidate_revision_id"], ["material_candidate_revisions.id"], name="fk_material_review_candidate"),
+    ForeignKeyConstraint(["project_id", "project_component_id"], ["evaluation_project_components.project_id", "evaluation_project_components.id"], name="fk_material_review_project_component"),
+    UniqueConstraint("batch_id", "component_id", "revision", name="uq_material_review_component_revision"),
+    CheckConstraint("revision > 0", name="ck_material_review_revision"),
+    CheckConstraint("decision IN ('approved','rejected','changes_requested','excluded')", name="ck_material_review_decision"),
+    CheckConstraint("length(operation_id) = 36", name="ck_material_review_operation"),
+    CheckConstraint("length(request_sha256) = 64 AND request_sha256 = lower(request_sha256)", name="ck_material_review_request_hash"),
+    CheckConstraint("length(receipt_sha256) = 64 AND receipt_sha256 = lower(receipt_sha256)", name="ck_material_review_receipt_hash"),
+    CheckConstraint(
+        (
+            "((decision = 'excluded') AND candidate_revision_id IS NULL AND candidate_revision IS NULL "
+            "AND candidate_sha256 IS NULL AND quality_report_sha256 IS NULL "
+            "AND project_id IS NULL AND project_component_id IS NULL) OR "
+            "((decision <> 'excluded') AND candidate_revision_id IS NOT NULL AND candidate_revision > 0 "
+            "AND length(candidate_sha256) = 64 AND candidate_sha256 = lower(candidate_sha256) "
+            "AND length(quality_report_sha256) = 64 AND quality_report_sha256 = lower(quality_report_sha256) "
+            "AND project_id IS NOT NULL AND project_component_id IS NOT NULL)"
+        ),
+        name="ck_material_review_binding",
+    ),
+)
+Index("ix_material_review_batch_component_revision", material_candidate_review_decisions.c.batch_id, material_candidate_review_decisions.c.component_id, material_candidate_review_decisions.c.revision)
+
+material_build_operations = Table(
+    "evaluation_material_build_operations",
+    metadata,
+    Column("operation_id", String(36), primary_key=True),
+    Column("operation_kind", String(24), nullable=False),
+    Column("owner_id", String(64), nullable=False),
+    Column("batch_id", String(32), nullable=False),
+    Column("resource_id", String(32), nullable=False),
+    Column("request_sha256", String(64), nullable=False),
+    Column("outcome", String(16), nullable=False),
+    Column("receipt_sha256", String(64), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    ForeignKeyConstraint(["batch_id", "owner_id"], ["evaluation_material_batches.id", "evaluation_material_batches.owner_id"], name="fk_material_build_operation_batch_owner"),
+    CheckConstraint("operation_kind IN ('review_decision','batch_archive')", name="ck_material_build_operation_kind"),
+    CheckConstraint("outcome = 'committed'", name="ck_material_build_operation_outcome"),
+    CheckConstraint("length(operation_id) = 36", name="ck_material_build_operation_id"),
+    CheckConstraint("length(request_sha256) = 64 AND request_sha256 = lower(request_sha256)", name="ck_material_build_operation_request_hash"),
+    CheckConstraint("length(receipt_sha256) = 64 AND receipt_sha256 = lower(receipt_sha256)", name="ck_material_build_operation_receipt_hash"),
+)
+Index("ix_material_build_operation_batch", material_build_operations.c.batch_id, material_build_operations.c.created_at)
+
+material_batch_archives = Table(
+    "evaluation_material_batch_archives",
+    metadata,
+    Column("id", String(32), primary_key=True),
+    Column("batch_id", String(32), nullable=False, unique=True),
+    Column("owner_id", String(64), nullable=False),
+    Column("operation_id", String(36), nullable=False, unique=True),
+    Column("project_id", String(64), ForeignKey("evaluation_projects.id"), nullable=False),
+    Column("manifest_component_count", Integer, nullable=False),
+    Column("included_component_count", Integer, nullable=False),
+    Column("excluded_component_count", Integer, nullable=False),
+    Column("unarchived_reference_candidate_count", Integer, nullable=False),
+    Column("archive_sha256", String(64), nullable=False),
+    Column("created_by", String(64), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    ForeignKeyConstraint(["batch_id", "owner_id"], ["evaluation_material_batches.id", "evaluation_material_batches.owner_id"], name="fk_material_batch_archive_owner"),
+    CheckConstraint("manifest_component_count BETWEEN 1 AND 10000", name="ck_material_batch_archive_manifest_count"),
+    CheckConstraint("included_component_count >= 1 AND excluded_component_count >= 0 AND included_component_count + excluded_component_count = manifest_component_count", name="ck_material_batch_archive_denominator"),
+    CheckConstraint("unarchived_reference_candidate_count >= 0", name="ck_material_batch_archive_reference_count"),
+    CheckConstraint("length(archive_sha256) = 64 AND archive_sha256 = lower(archive_sha256)", name="ck_material_batch_archive_hash"),
+)
+Index("ix_material_batch_archive_project", material_batch_archives.c.project_id, material_batch_archives.c.created_at)
+
+material_component_archives = Table(
+    "evaluation_material_component_archives",
+    metadata,
+    Column("archive_id", String(32), ForeignKey("evaluation_material_batch_archives.id"), primary_key=True),
+    Column("batch_id", String(32), nullable=False),
+    Column("component_id", String(80), primary_key=True),
+    Column("outcome", String(16), nullable=False),
+    Column("project_id", String(64), nullable=False),
+    Column("project_component_id", String(64)),
+    Column("dataset_id", String(64), ForeignKey("evaluation_datasets.id")),
+    Column("review_decision_id", String(32), ForeignKey("evaluation_material_candidate_review_decisions.id"), nullable=False),
+    Column("candidate_revision_id", String(32)),
+    Column("candidate_sha256", String(64)),
+    Column("dataset_revision", Integer),
+    Column("dataset_hash", String(64)),
+    Column("reason", String(1000), nullable=False),
+    ForeignKeyConstraint(["batch_id", "component_id"], ["evaluation_material_components.batch_id", "evaluation_material_components.component_id"], name="fk_material_component_archive_manifest"),
+    ForeignKeyConstraint(["project_id", "project_component_id"], ["evaluation_project_components.project_id", "evaluation_project_components.id"], name="fk_material_component_archive_project_component"),
+    ForeignKeyConstraint(["candidate_revision_id", "candidate_sha256"], ["material_candidate_revisions.id", "material_candidate_revisions.content_sha256"], name="fk_material_component_archive_candidate"),
+    UniqueConstraint("dataset_id", name="uq_material_component_archive_dataset"),
+    CheckConstraint("outcome IN ('included','excluded')", name="ck_material_component_archive_outcome"),
+    CheckConstraint(
+        "(outcome = 'included' AND project_component_id IS NOT NULL AND dataset_id IS NOT NULL AND candidate_revision_id IS NOT NULL AND length(candidate_sha256) = 64 AND dataset_revision >= 1 AND length(dataset_hash) = 64) OR "
+        "(outcome = 'excluded' AND project_component_id IS NULL AND dataset_id IS NULL AND candidate_revision_id IS NULL AND candidate_sha256 IS NULL AND dataset_revision IS NULL AND dataset_hash IS NULL)",
+        name="ck_material_component_archive_binding",
+    ),
+    CheckConstraint("length(project_id) BETWEEN 1 AND 64", name="ck_material_component_archive_project"),
+)
+
 # DAT-02 v2 immutable input/reference snapshots and append-only decisions.
 evaluation_input_revisions = Table(
     "evaluation_input_revisions",

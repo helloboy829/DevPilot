@@ -9,6 +9,13 @@ test("material batches show the frozen component denominator and safe file statu
   let receiptRequests = 0;
   let forceUnknownPreview = false;
   mockLangGraphAPI(page, { threads: [] });
+  await page.route("**/api/evaluation/projects", (route) =>
+    route.fulfill({ json: { projects: [] } }),
+  );
+  await page.route(
+    "**/api/evaluation/material-batches/*/components/*/review-decisions",
+    (route) => route.fulfill({ json: { decisions: [] } }),
+  );
   await page.route("**/api/evaluation/material-batches*", (route) =>
     route.fulfill({
       json: {
@@ -175,6 +182,13 @@ test("material batches expose candidate metadata, explicit persistence, one-shot
   let rejectNextCandidateStatus: number | null = null;
   let makeNextReceiptNotFound = false;
   mockLangGraphAPI(page, { threads: [] });
+  await page.route("**/api/evaluation/projects", (route) =>
+    route.fulfill({ json: { projects: [] } }),
+  );
+  await page.route(
+    "**/api/evaluation/material-batches/*/components/*/review-decisions",
+    (route) => route.fulfill({ json: { decisions: [] } }),
+  );
   await page.route("**/api/evaluation/material-batches?*", (route) =>
     route.fulfill({
       json: {
@@ -384,7 +398,7 @@ test("material batches expose candidate metadata, explicit persistence, one-shot
   await page
     .getByRole("button", { name: "Open batch Synthetic intake" })
     .click();
-  await page.getByRole("button", { name: "Load candidates" }).click();
+  await page.getByRole("button", { name: "Load candidates" }).first().click();
   await expect(
     page.getByText("Rule check passed / pending review"),
   ).toBeVisible();
@@ -416,7 +430,7 @@ test("material batches expose candidate metadata, explicit persistence, one-shot
   await page
     .getByRole("button", { name: "Open batch Synthetic intake" })
     .click();
-  await page.getByRole("button", { name: "Load candidates" }).click();
+  await page.getByRole("button", { name: "Load candidates" }).first().click();
   await expect(
     page.getByText("Rule check passed / pending review"),
   ).toBeVisible();
@@ -431,7 +445,9 @@ test("material batches expose candidate metadata, explicit persistence, one-shot
     .fill(
       '[{"artifact_id":"source-1","artifact_sha256":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","parser_version":"material-parser.v1","source_locations":[{"page":1}]}]',
     );
-  await page.getByLabel("Purpose").fill("synthetic candidate test");
+  await page
+    .getByRole("textbox", { name: "Purpose" })
+    .fill("synthetic candidate test");
   await page
     .getByLabel("Retain until (ISO date/time)")
     .fill("2027-01-01T00:00:00Z");
@@ -524,7 +540,9 @@ test("material batches expose candidate metadata, explicit persistence, one-shot
     .fill(
       '[{"artifact_id":"source-1","artifact_sha256":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","parser_version":"material-parser.v1","source_locations":[{"page":1}]}]',
     );
-  await page.getByLabel("Purpose").fill("rejected candidate fixture");
+  await page
+    .getByRole("textbox", { name: "Purpose" })
+    .fill("rejected candidate fixture");
   await page
     .getByLabel("Retain until (ISO date/time)")
     .fill("2027-01-01T00:00:00Z");
@@ -587,6 +605,13 @@ test("material batches reconcile a delayed unknown candidate create after switch
     releasePost = resolve;
   });
   mockLangGraphAPI(page, { threads: [] });
+  await page.route("**/api/evaluation/projects", (route) =>
+    route.fulfill({ json: { projects: [] } }),
+  );
+  await page.route(
+    "**/api/evaluation/material-batches/*/components/*/review-decisions",
+    (route) => route.fulfill({ json: { decisions: [] } }),
+  );
   await page.route("**/api/evaluation/material-batches?*", (route) =>
     route.fulfill({
       json: {
@@ -711,7 +736,7 @@ test("material batches reconcile a delayed unknown candidate create after switch
     .fill(
       '[{"artifact_id":"race-source","artifact_sha256":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","parser_version":"material-parser.v1","source_locations":[{"page":1}]}]',
     );
-  await page.getByLabel("Purpose").fill("race fixture");
+  await page.getByRole("textbox", { name: "Purpose" }).fill("race fixture");
   await page
     .getByLabel("Retain until (ISO date/time)")
     .fill("2027-01-01T00:00:00Z");
@@ -755,4 +780,289 @@ test("material batches reconcile a delayed unknown candidate create after switch
   await expect(
     page.getByText(/Receipt found for the original operation ID/),
   ).toHaveCount(0);
+});
+
+test("material batches complete explicit review, exclusion, and GET-only archive reconciliation", async ({
+  page,
+}) => {
+  let archivePosts = 0;
+  let archiveOperationId = "";
+  const decisions: Record<string, unknown[]> = {
+    "component-a": [],
+    "component-b": [],
+  };
+  const inputCandidate = {
+    revision_id: "candidate-a",
+    batch_id: "batch-archive",
+    component_id: "component-a",
+    candidate_kind: "input",
+    revision: 1,
+    operation_id: "00000000-0000-4000-8000-000000000021",
+    content_sha256: "a".repeat(64),
+    size_bytes: 100,
+    source_manifest_version: 1,
+    source_manifest_sha256: "b".repeat(64),
+    authorization_basis: "user_provided",
+    purpose: "synthetic input",
+    sensitivity: "internal",
+    retention_until: "2027-01-01T00:00:00Z",
+    created_at: "2026-12-01T00:00:00Z",
+    linked_input_revision_id: null,
+    linked_input_hash: null,
+    quality: {
+      status: "pass",
+      rules_version: "dat03-candidate-quality-v1",
+      report_sha256: "c".repeat(64),
+      issues: [],
+    },
+  };
+
+  mockLangGraphAPI(page, { threads: [] });
+  await page.route("**/api/evaluation/material-batches?*", (route) =>
+    route.fulfill({
+      json: {
+        batches: [
+          {
+            id: "batch-archive",
+            name: "Review archive batch",
+            status: "open",
+            component_count: 2,
+            created_at: "2026-12-01T00:00:00Z",
+            updated_at: "2026-12-01T00:00:00Z",
+            archived_at: null,
+          },
+        ],
+      },
+    }),
+  );
+  await page.route(
+    "**/api/evaluation/material-batches/batch-archive",
+    (route) =>
+      route.fulfill({
+        json: {
+          id: "batch-archive",
+          name: "Review archive batch",
+          status: "open",
+          component_count: 2,
+          created_at: "2026-12-01T00:00:00Z",
+          updated_at: "2026-12-01T00:00:00Z",
+          archived_at: null,
+          components: [
+            {
+              component_id: "component-a",
+              name: "Input component",
+              kind: "llm",
+              purpose: "synthetic input",
+              status: "parsed",
+              reason: null,
+              artifact_ids: [],
+            },
+            {
+              component_id: "component-b",
+              name: "Excluded component",
+              kind: "llm",
+              purpose: "excluded material",
+              status: "parsed",
+              reason: null,
+              artifact_ids: [],
+            },
+          ],
+          artifacts: [],
+        },
+      }),
+  );
+  await page.route("**/api/evaluation/projects", (route) =>
+    route.fulfill({
+      json: { projects: [{ id: "project-1", name: "Review project" }] },
+    }),
+  );
+  await page.route("**/api/evaluation/projects/project-1/components", (route) =>
+    route.fulfill({
+      json: {
+        components: [
+          {
+            id: "project-component-1",
+            name_at_link: "LLM target",
+            kind: "llm",
+          },
+        ],
+      },
+    }),
+  );
+  await page.route(
+    "**/api/evaluation/material-batches/batch-archive/components/*/candidates",
+    (route) => {
+      const componentId =
+        new URL(route.request().url()).pathname.split("/").at(-2) ?? "";
+      return route.fulfill({
+        json:
+          componentId === "component-a"
+            ? { input: [inputCandidate], reference: [] }
+            : { input: [], reference: [] },
+      });
+    },
+  );
+  await page.route(
+    "**/api/evaluation/material-batches/batch-archive/components/*/review-decisions",
+    async (route) => {
+      const componentId = new URL(route.request().url()).pathname
+        .split("/")
+        .at(-2)!;
+      if (route.request().method() === "GET") {
+        await route.fulfill({
+          json: { decisions: decisions[componentId] ?? [] },
+        });
+        return;
+      }
+      const body = route.request().postDataJSON();
+      const decision = {
+        id: `decision-${componentId}`,
+        operation_id: body.operation_id,
+        batch_id: "batch-archive",
+        component_id: componentId,
+        revision: 1,
+        decision: body.decision,
+        candidate_revision_id: body.candidate_revision_id,
+        candidate_revision: body.candidate_revision,
+        candidate_hash: body.candidate_hash,
+        quality_report_hash: body.quality_report_hash,
+        project_id: body.project_id,
+        project_component_id: body.project_component_id,
+        reason: body.reason,
+        created_at: "2026-12-01T00:01:00Z",
+      };
+      decisions[componentId] = [decision];
+      await route.fulfill({ json: decision });
+    },
+  );
+  await page.route(
+    "**/api/evaluation/material-batches/batch-archive/archive",
+    async (route) => {
+      archivePosts++;
+      const body = route.request().postDataJSON();
+      archiveOperationId = body.operation_id;
+      await route.fulfill({ status: 503, json: { detail: "unknown outcome" } });
+    },
+  );
+  await page.route(
+    "**/api/evaluation/material-batches/build-operations/*",
+    (route) =>
+      route.fulfill({
+        json: {
+          operation_id: archiveOperationId,
+          operation_kind: "batch_archive",
+          batch_id: "batch-archive",
+          resource_id: "archive-1",
+          outcome: "committed",
+          created_at: "2026-12-01T00:02:00Z",
+        },
+      }),
+  );
+  await page.route(
+    "**/api/evaluation/material-batches/archive-operations/*",
+    (route) =>
+      route.fulfill({
+        json: {
+          id: "archive-1",
+          operation_id: archiveOperationId,
+          batch_id: "batch-archive",
+          project_id: "project-1",
+          manifest_component_count: 2,
+          included_component_count: 1,
+          excluded_component_count: 1,
+          unarchived_reference_candidate_count: 0,
+          archive_sha256: "d".repeat(64),
+          components: [
+            {
+              component_id: "component-a",
+              outcome: "included",
+              project_id: "project-1",
+              project_component_id: "project-component-1",
+              dataset_id: "dataset-a",
+              review_decision_id: "decision-component-a",
+              candidate_revision_id: "candidate-a",
+              candidate_hash: "a".repeat(64),
+              input_revision_id: null,
+              input_hash: null,
+              dataset_hash: "e".repeat(64),
+              reason: "Approved for synthetic evaluation",
+            },
+            {
+              component_id: "component-b",
+              outcome: "excluded",
+              project_id: "project-1",
+              project_component_id: null,
+              dataset_id: null,
+              review_decision_id: "decision-component-b",
+              candidate_revision_id: null,
+              candidate_hash: null,
+              input_revision_id: null,
+              input_hash: null,
+              dataset_hash: null,
+              reason: "Excluded by reviewer",
+            },
+          ],
+          created_at: "2026-12-01T00:02:00Z",
+        },
+      }),
+  );
+
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.goto("/workspace/material-batches");
+  await page
+    .getByRole("button", { name: "Open batch Review archive batch" })
+    .click();
+  await page.getByRole("button", { name: "Load candidates" }).first().click();
+  await expect(
+    page.getByText("Rule check passed / pending review"),
+  ).toBeVisible();
+  await expect(page.getByText("Reference answer")).toHaveCount(0);
+
+  await page
+    .getByLabel("Target project (explicit selection)")
+    .selectOption("project-1");
+  await expect(
+    page.getByLabel("Project component mapping for approval"),
+  ).toHaveValue("project-component-1");
+  await page
+    .getByLabel("Review or exclusion reason")
+    .fill("Approved for synthetic evaluation");
+  await page
+    .getByRole("button", { name: "Explicitly approve latest input candidate" })
+    .click();
+  await expect(page.getByText("approved · r1")).toBeVisible();
+
+  await page
+    .getByRole("button", { name: "Open component review" })
+    .nth(1)
+    .click();
+  await page
+    .getByLabel("Review or exclusion reason")
+    .fill("Excluded by reviewer");
+  await page
+    .getByRole("button", { name: "Explicitly exclude this manifest component" })
+    .click();
+  await expect(page.getByText("excluded · r1")).toBeVisible();
+
+  await page
+    .getByRole("button", { name: "Archive as new draft datasets" })
+    .click();
+  const archivePending = page.getByRole("alert", {
+    name: "Candidate operation receipts need reconciliation",
+  });
+  await expect(archivePending).toBeVisible();
+  expect(archivePosts).toBe(1);
+  expect(archiveOperationId).toMatch(/^[0-9a-f-]{36}$/i);
+  await expect(
+    page.getByRole("button", { name: "Check original operation receipt" }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Check original operation receipt" })
+    .click();
+  await expect(
+    page.getByText("Manifest: 2 · included: 1 · explicitly excluded: 1"),
+  ).toBeVisible();
+  await expect(page.getByText(/Datasets remain draft\./)).toBeVisible();
+  expect(archivePosts).toBe(1);
+  await expect(page.getByText(/STALE_CANDIDATE_PLAINTEXT/)).toHaveCount(0);
 });

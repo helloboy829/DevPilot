@@ -15,9 +15,14 @@ rs.mock("@/core/evaluation/api", () => ({
 }));
 
 import {
+  archiveMaterialBatch,
+  createCandidateReviewDecision,
   createMaterialCandidate,
+  getMaterialBatchArchive,
+  getMaterialBuildOperation,
   getMaterialCandidateContent,
   getMaterialCandidateOperation,
+  listCandidateReviewDecisions,
   listMaterialCandidates,
   MaterialCandidateWriteUnknown,
 } from "@/core/evaluation/material-batches";
@@ -198,4 +203,91 @@ it("surfaces only the caller-persisted operation ID after uncertain POST and nev
     operationId,
   });
   expect(state.api).toHaveBeenCalledTimes(1);
+});
+
+it("lists review decisions as metadata and preserves the exact batch/component binding", async () => {
+  const response = { decisions: [{ id: "decision-1", decision: "approved" }] };
+  state.api.mockResolvedValue(response);
+  await expect(
+    listCandidateReviewDecisions("batch/1", "component 1"),
+  ).resolves.toBe(response);
+  expect(state.api).toHaveBeenCalledWith(
+    "evaluation/material-batches/batch%2F1/components/component%201/review-decisions",
+    undefined,
+    "GET",
+    262144,
+  );
+});
+
+it("submits one explicit review decision with the caller operation ID", async () => {
+  const operationId = "00000000-0000-4000-8000-000000000010";
+  const payload = {
+    expected_previous_revision: 0,
+    decision: "approved" as const,
+    candidate_revision_id: "candidate-1",
+    candidate_revision: 1,
+    candidate_hash: "a".repeat(64),
+    quality_report_hash: "b".repeat(64),
+    project_id: "project-1",
+    project_component_id: "component-1",
+    reason: "reviewed",
+  };
+  state.api.mockResolvedValue({ ...payload, operation_id: operationId });
+  await createCandidateReviewDecision(
+    "batch1",
+    "component1",
+    payload,
+    operationId,
+  );
+  expect(state.api).toHaveBeenCalledWith(
+    "evaluation/material-batches/batch1/components/component1/review-decisions",
+    { ...payload, operation_id: operationId },
+    "POST",
+    16384,
+  );
+});
+
+it("archives with a new operation ID and reconciles only the original receipt", async () => {
+  const operationId = "00000000-0000-4000-8000-000000000011";
+  const archive = {
+    operation_id: operationId,
+    manifest_component_count: 1,
+    included_component_count: 1,
+  };
+  state.api.mockResolvedValue(archive);
+  await expect(
+    archiveMaterialBatch("batch/1", "project/1", "acceptance", operationId),
+  ).resolves.toBe(archive);
+  expect(state.api).toHaveBeenCalledWith(
+    "evaluation/material-batches/batch%2F1/archive",
+    {
+      operation_id: operationId,
+      project_id: "project/1",
+      purpose: "acceptance",
+      confirmed: true,
+    },
+    "POST",
+    16384,
+  );
+  state.api.mockResolvedValue({
+    operation_id: operationId,
+    operation_kind: "batch_archive",
+  });
+  await getMaterialBuildOperation(operationId);
+  expect(state.api).toHaveBeenCalledWith(
+    "evaluation/material-batches/build-operations/" + operationId,
+    undefined,
+    "GET",
+    16384,
+    { preserveHttpStatus: true },
+  );
+  state.api.mockResolvedValue(archive);
+  await getMaterialBatchArchive(operationId);
+  expect(state.api).toHaveBeenCalledWith(
+    "evaluation/material-batches/archive-operations/" + operationId,
+    undefined,
+    "GET",
+    262144,
+    { preserveHttpStatus: true },
+  );
 });
