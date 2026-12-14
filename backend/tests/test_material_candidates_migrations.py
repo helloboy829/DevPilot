@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from _migration_snapshot import snapshot_rows
+from _migration_snapshot import DAT02_TABLES, snapshot_rows
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
@@ -24,13 +24,6 @@ CANDIDATE_TABLES = {
     "material_quality_reports",
     "material_candidate_content_receipts",
     "material_candidate_operations",
-}
-DAT02_TABLES = {
-    "evaluation_input_revisions",
-    "evaluation_reference_revisions",
-    "evaluation_reference_decisions",
-    "evaluation_reference_sets",
-    "evaluation_reference_set_items",
 }
 LEGACY_TABLES = {
     "evaluation_datasets",

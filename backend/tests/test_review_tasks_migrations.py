@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from _migration_snapshot import snapshot_rows
+from _migration_snapshot import DAT02_TABLES, snapshot_rows
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
@@ -67,6 +67,7 @@ AFTER_EVAL_0009 = {
     t.performance_response_artifacts.name,
     t.performance_evidence_access_grants.name,
 }
+AFTER_EVAL_0009.update(DAT02_TABLES)
 
 
 def migrate(url, revision):

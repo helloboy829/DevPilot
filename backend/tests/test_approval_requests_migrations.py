@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from _migration_snapshot import snapshot_rows
+from _migration_snapshot import DAT02_TABLES, snapshot_rows
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
@@ -57,6 +57,7 @@ NEW = {
     t.performance_response_artifacts.name,
     t.performance_evidence_access_grants.name,
 }
+NEW.update(DAT02_TABLES)
 OLD = [ComponentRow.__table__, *[table for table in t.metadata.sorted_tables if table.name not in NEW]]
 
 
