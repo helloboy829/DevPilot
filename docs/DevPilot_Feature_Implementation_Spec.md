@@ -1,3 +1,6 @@
+> **最新交付记录（2026-12-15；以本段为准）**：DAT-02 reference lifecycle 已合并到 `main`（merge SHA `9807f3b821e7dadcfcd610f70a3be14103d67241`）。本期 DAT-03B 最小数据构建闭环已通过 PR #12 合并到 `main`：feature head `8c43eb9114bd598f7201f0cc63ec30e074952ea7`，merge SHA `af9071cdd03445f081297380425f0cced4ce4d31`；该 feature head 与 merge SHA 各自的 GitHub Actions 均为 **17/17 success**。本期包括 append-only 人工审核决定、明确排除、精确候选/质量绑定、单项目/组件显式映射、只归档批准的 input 候选为新 draft 数据集、reference 候选不复制/不展示正文、原 operation ID GET-only 对账，以及独立 DAT-02 v2 input snapshot 提示。归档不创建 plan/run、不冻结数据、不调用真实模型/目标、不部署。部署、真实用户验收、结果复核、合成性能执行、真实目标执行均不在本期。
+>
+> 本期本地/合成证据：后端 repository/router/migration **37 passed**；相关 Ruff/format 和 `git diff --check` 通过；前端 check/format 通过；材料批次相关 Rstest **17 passed**；材料批次 Chromium E2E **4 passed**；前端生产构建通过。Windows 宿主完整后端尝试仍有既有临时目录权限、文件权限和可选 Lark CLI 边界，不把该次失败写成 DAT-03 代码通过；GitHub exact-SHA CI 是本期 merge gate。历史事实、部署和真实验收不得由这些局部证据替代。
 # DevPilot 功能实现说明与模块验收矩阵
 
 > **DAT-03 当前实现状态（2026-12-10）**：候选实现位于 `codex/dat03-candidate-flow-design` 隔离分支，尚未合并/部署。`eval_0022..0023` intake/preview 与本候选 `eval_0032..0033` candidate schema/operation registry、AES-GCM store、DTO/hash/quality、owner-scoped repository/API、候选 UI 均有实现和模块级回归。Task 1–6 的局部结果与 full-gate 失败/skip 见交付状态。Linux 全量、PostgreSQL、精确当前 SHA Actions、merge/deployment/user acceptance 未完成；DAT-03B 审核归档仍待 DAT-02 合同及单独计划，DAT-03C 未授权。

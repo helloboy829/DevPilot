@@ -73,3 +73,12 @@
 - [ ] Merge to main only after the exact feature head is fully green and reviewable. Verify the merge commit and its checks separately. Do not deploy; no deployment/user acceptance is authorized by this phase.
 - [ ] Clean only artifacts/branches/worktrees/PRs created for this phase after checking exact paths, diffs, PR IDs and remote state. Preserve unrelated candidate design worktree `codex/dat03-candidate-flow-design` and all pre-existing local state.
 - [ ] Final report: merge SHA/CI, local/remote cleanup inventory, DAT-03A+03B delivered evidence, and explicit remaining functionality (later result/review enhancements, synthetic performance, real target/production).
+
+## Delivery record (2026-12-15)
+
+- [x] DAT-03B review/archive implementation, migration, API/UI and regression coverage completed.
+- [x] Feature head `8c43eb9114bd598f7201f0cc63ec30e074952ea7` pushed; exact-SHA Actions **17/17 success**.
+- [x] PR #12 merged into `main` as `af9071cdd03445f081297380425f0cced4ce4d31`; merge-SHA Actions **17/17 success**.
+- [x] Local phase evidence recorded above and in `DevPilot_Delivery_Status.md`.
+- [x] Phase boundary preserved: no result review, synthetic performance, real target, deployment or production/user acceptance.
+- [x] Phase worktree/branch cleanup is performed after this delivery record; preserve unrelated `codex/dat03-candidate-flow-design` and pre-existing worktrees.
