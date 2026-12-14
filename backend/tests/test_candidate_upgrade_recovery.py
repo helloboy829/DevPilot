@@ -60,6 +60,7 @@ REVISIONS = (
     "eval_0032",
     "eval_0033",
     "eval_0034",
+    "eval_0035",
 )
 ADDITIONS = (
     {"evaluation_review_tasks", "evaluation_review_task_assignments", "evaluation_review_task_decisions", "evaluation_review_task_resolutions", "evaluation_review_task_audit"},
@@ -97,6 +98,12 @@ ADDITIONS = (
         "evaluation_submission_snapshot_bindings",
         "evaluation_dat02_operations",
         "evaluation_dat02_operation_claims",
+    },
+    {
+        "evaluation_material_candidate_review_decisions",
+        "evaluation_material_build_operations",
+        "evaluation_material_batch_archives",
+        "evaluation_material_component_archives",
     },
 )
 PASSWORD = "SYNTHETIC_RECOVERY_PASSWORD_ONLY"

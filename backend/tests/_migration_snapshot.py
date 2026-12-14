@@ -15,6 +15,13 @@ DAT02_TABLES = {
     "evaluation_submission_snapshot_bindings",
 }
 
+DAT03B_TABLES = {
+    "evaluation_material_candidate_review_decisions",
+    "evaluation_material_build_operations",
+    "evaluation_material_batch_archives",
+    "evaluation_material_component_archives",
+}
+
 
 def snapshot_rows(connection, tables):
     names = set(inspect(connection).get_table_names())
