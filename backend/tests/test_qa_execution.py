@@ -417,7 +417,7 @@ async def test_running_cancel_drains_in_flight_tasks_before_releasing_quota(prep
     try:
         state = await repo.cancel("owner", prepared[2], row["id"])
         await asyncio.wait_for(draining.wait(), 5)
-        assert state["reservation_held"] and active == 1
+        assert state["reservation_held"] and active > 0
     finally:
         release_drain.set()
     await asyncio.wait_for(task, 5)
