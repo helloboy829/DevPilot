@@ -265,3 +265,129 @@ export function getMaterialCandidateOperation(operationId: string) {
     { preserveHttpStatus: true },
   );
 }
+
+export type CandidateReviewDecision = {
+  id: string;
+  operation_id: string;
+  batch_id: string;
+  component_id: string;
+  revision: number;
+  decision: "approved" | "rejected" | "changes_requested" | "excluded";
+  candidate_revision_id: string | null;
+  candidate_revision: number | null;
+  candidate_hash: string | null;
+  quality_report_hash: string | null;
+  project_id: string | null;
+  project_component_id: string | null;
+  reason: string;
+  created_at: string;
+};
+
+export type MaterialBuildOperationReceipt = {
+  operation_id: string;
+  operation_kind: "review_decision" | "batch_archive";
+  batch_id: string;
+  resource_id: string;
+  outcome: "committed";
+  created_at: string;
+};
+
+export type MaterialBatchArchive = {
+  id: string;
+  operation_id: string;
+  batch_id: string;
+  project_id: string;
+  manifest_component_count: number;
+  included_component_count: number;
+  excluded_component_count: number;
+  unarchived_reference_candidate_count: number;
+  archive_sha256: string;
+  components: Array<{
+    component_id: string;
+    outcome: "included" | "excluded";
+    project_id: string;
+    project_component_id: string | null;
+    dataset_id: string | null;
+    review_decision_id: string;
+    candidate_revision_id: string | null;
+    candidate_hash: string | null;
+    input_revision_id: string | null;
+    input_hash: string | null;
+    dataset_hash: string | null;
+    reason: string;
+  }>;
+  created_at: string;
+};
+
+export function listCandidateReviewDecisions(
+  batchId: string,
+  componentId: string,
+) {
+  return evaluationApi<{ decisions: CandidateReviewDecision[] }>(
+    `evaluation/material-batches/${encodeURIComponent(batchId)}/components/${encodeURIComponent(componentId)}/review-decisions`,
+    undefined,
+    "GET",
+    262144,
+  );
+}
+
+export function createCandidateReviewDecision(
+  batchId: string,
+  componentId: string,
+  payload: Omit<
+    CandidateReviewDecision,
+    | "id"
+    | "operation_id"
+    | "batch_id"
+    | "component_id"
+    | "revision"
+    | "created_at"
+  > & { expected_previous_revision: number },
+  operationId: string,
+) {
+  return evaluationApi<CandidateReviewDecision>(
+    `evaluation/material-batches/${encodeURIComponent(batchId)}/components/${encodeURIComponent(componentId)}/review-decisions`,
+    { ...payload, operation_id: operationId },
+    "POST",
+    16384,
+  );
+}
+
+export function archiveMaterialBatch(
+  batchId: string,
+  projectId: string,
+  purpose: "baseline" | "acceptance",
+  operationId: string,
+) {
+  return evaluationApi<MaterialBatchArchive>(
+    `evaluation/material-batches/${encodeURIComponent(batchId)}/archive`,
+    {
+      operation_id: operationId,
+      project_id: projectId,
+      purpose,
+      confirmed: true,
+    },
+    "POST",
+    16384,
+  );
+}
+
+export function getMaterialBuildOperation(operationId: string) {
+  return evaluationApi<MaterialBuildOperationReceipt>(
+    `evaluation/material-batches/build-operations/${encodeURIComponent(operationId)}`,
+    undefined,
+    "GET",
+    16384,
+    { preserveHttpStatus: true },
+  );
+}
+
+export function getMaterialBatchArchive(operationId: string) {
+  return evaluationApi<MaterialBatchArchive>(
+    `evaluation/material-batches/archive-operations/${encodeURIComponent(operationId)}`,
+    undefined,
+    "GET",
+    262144,
+    { preserveHttpStatus: true },
+  );
+}

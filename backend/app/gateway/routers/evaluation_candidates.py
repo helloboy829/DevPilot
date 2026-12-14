@@ -17,7 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.evaluation.material_artifact_store import MaterialArtifactConflict, MaterialArtifactStorageError
 from app.evaluation.material_candidate_repository import MaterialCandidateRepository
 from app.evaluation.material_candidate_store import CandidateArtifactBinding, CandidateArtifactStoreError
-from app.evaluation.material_candidates import CandidateRevisionCreate
+from app.evaluation.material_candidates import CandidateBatchArchiveCreate, CandidateReviewDecisionCreate, CandidateRevisionCreate
 from app.evaluation.material_parser import parse_material
 from app.evaluation.repository import Conflict, NotFound
 from app.gateway.authz import require_permission
@@ -50,6 +50,9 @@ class CandidatePrivateRoute(PrivateValidationRoute):
             elif request.method == "POST" and request.url.path.endswith("/content"):
                 limit = 4096
                 too_large = "Content-open request is too large"
+            elif request.method == "POST" and (request.url.path.endswith("/review-decisions") or request.url.path.endswith("/archive")):
+                limit = 16384
+                too_large = "Review or archive request is too large"
             else:
                 return await handler(request)
 
@@ -170,6 +173,92 @@ async def list_candidates(batch_id: str, component_id: str, request: Request):
     except SQLAlchemyError:
         logger.warning("Candidate metadata lookup failed; details suppressed")
         raise HTTPException(503, "Candidate metadata is unavailable") from None
+
+
+@router.post("/api/evaluation/material-batches/{batch_id}/components/{component_id}/review-decisions", status_code=201)
+@require_permission("evaluation_projects", "review")
+async def create_candidate_review_decision(batch_id: str, component_id: str, request: Request):
+    owner, repo = await _context(request)
+    try:
+        payload = CandidateReviewDecisionCreate.model_validate_json(await request.body())
+        decision = await repo.record_review_decision(owner, batch_id, component_id, payload, actor_id=owner)
+        return _safe_metadata(decision)
+    except ValidationError:
+        raise HTTPException(422, "Invalid review decision; submitted values are not echoed") from None
+    except NotFound:
+        raise HTTPException(404, "Material component, candidate or target project component not found") from None
+    except Conflict:
+        raise HTTPException(409, "Candidate or review revision changed; reload metadata before another explicit decision") from None
+    except ValueError:
+        raise HTTPException(422, "Invalid review decision") from None
+    except SQLAlchemyError:
+        logger.warning("Candidate review decision outcome is unknown; operation=%s", getattr(locals().get("payload"), "operation_id", "unknown"))
+        raise HTTPException(503, "Review write outcome is unknown; reconcile the original operation ID and do not retry") from None
+
+
+@router.get("/api/evaluation/material-batches/{batch_id}/components/{component_id}/review-decisions")
+@require_permission("evaluation_projects", "review")
+async def list_candidate_review_decisions(batch_id: str, component_id: str, request: Request):
+    owner, repo = await _context(request)
+    try:
+        decisions = await repo.list_review_decisions(owner, batch_id, component_id)
+        return {"decisions": [_safe_metadata(item) for item in decisions]}
+    except NotFound:
+        raise HTTPException(404, "Material batch or component not found") from None
+    except SQLAlchemyError:
+        logger.warning("Candidate review history lookup failed; details suppressed")
+        raise HTTPException(503, "Review history is unavailable") from None
+
+
+@router.post("/api/evaluation/material-batches/{batch_id}/archive", status_code=201)
+@require_permission("evaluation_projects", "write")
+async def archive_material_batch(batch_id: str, request: Request):
+    owner, repo = await _context(request)
+    try:
+        payload = CandidateBatchArchiveCreate.model_validate_json(await request.body())
+        receipt = await repo.archive_batch(owner, batch_id, payload, actor_id=owner)
+        return _safe_metadata(receipt)
+    except ValidationError:
+        raise HTTPException(422, "Invalid archive request; submitted values are not echoed") from None
+    except NotFound:
+        raise HTTPException(404, "Material batch or project not found") from None
+    except Conflict:
+        raise HTTPException(409, "Batch is incomplete or has stale review, candidate, source, or project bindings; reload before deciding") from None
+    except ValueError:
+        raise HTTPException(422, "Invalid archive request") from None
+    except SQLAlchemyError:
+        logger.warning("Material batch archive outcome is unknown; operation=%s", getattr(locals().get("payload"), "operation_id", "unknown"))
+        raise HTTPException(503, "Archive outcome is unknown; reconcile the original operation ID and do not retry") from None
+
+
+@router.get("/api/evaluation/material-batches/build-operations/{operation_id}")
+@require_permission("evaluation_projects", "read")
+async def get_material_build_operation(operation_id: UUID, request: Request):
+    owner, repo = await _context(request)
+    try:
+        return _safe_metadata(await repo.get_build_operation_receipt(owner, operation_id))
+    except NotFound:
+        raise HTTPException(404, "Build operation receipt not found") from None
+    except Conflict:
+        raise HTTPException(409, "Build operation receipt failed integrity verification") from None
+    except SQLAlchemyError:
+        logger.warning("Build operation lookup failed; details suppressed")
+        raise HTTPException(503, "Build operation receipt is unavailable") from None
+
+
+@router.get("/api/evaluation/material-batches/archive-operations/{operation_id}")
+@require_permission("evaluation_projects", "read")
+async def get_material_batch_archive_receipt(operation_id: UUID, request: Request):
+    owner, repo = await _context(request)
+    try:
+        return _safe_metadata(await repo.get_batch_archive_receipt(owner, operation_id))
+    except NotFound:
+        raise HTTPException(404, "Archive receipt not found") from None
+    except Conflict:
+        raise HTTPException(409, "Archive receipt failed integrity verification") from None
+    except SQLAlchemyError:
+        logger.warning("Archive receipt lookup failed; details suppressed")
+        raise HTTPException(503, "Archive receipt is unavailable") from None
 
 
 @router.post("/api/evaluation/material-candidates/{revision_id}/content")

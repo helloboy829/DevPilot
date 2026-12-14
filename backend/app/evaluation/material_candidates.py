@@ -10,7 +10,7 @@ from typing import Literal
 from uuid import UUID
 
 from devpilot.datasets import MAX_SAMPLES, normalized_question
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.evaluation.datasets import StrictDTO
 
@@ -128,6 +128,49 @@ class MaterialBuildOperationReceipt(StrictDTO):
     batch_id: str = Field(min_length=1, max_length=32)
     resource_id: str = Field(min_length=1, max_length=32)
     outcome: Literal["committed"]
+    created_at: datetime
+
+
+class CandidateBatchArchiveCreate(StrictDTO):
+    operation_id: UUID
+    project_id: str = Field(min_length=1, max_length=64)
+    purpose: Literal["baseline", "acceptance"]
+    confirmed: Literal[True]
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def explicit_confirmation(cls, value):
+        if value is not True:
+            raise ValueError("Explicit archive confirmation required")
+        return value
+
+
+class CandidateComponentArchiveMetadata(StrictDTO):
+    component_id: str = Field(min_length=1, max_length=80)
+    outcome: Literal["included", "excluded"]
+    project_id: str
+    project_component_id: str | None
+    dataset_id: str | None
+    review_decision_id: str
+    candidate_revision_id: str | None
+    candidate_hash: str | None
+    input_revision_id: str | None
+    input_hash: str | None
+    dataset_hash: str | None
+    reason: str
+
+
+class CandidateBatchArchiveMetadata(StrictDTO):
+    id: str = Field(min_length=1, max_length=32)
+    operation_id: UUID
+    batch_id: str = Field(min_length=1, max_length=32)
+    project_id: str = Field(min_length=1, max_length=64)
+    manifest_component_count: int = Field(ge=1)
+    included_component_count: int = Field(ge=1)
+    excluded_component_count: int = Field(ge=0)
+    unarchived_reference_candidate_count: int = Field(ge=0)
+    archive_sha256: str = Field(pattern=_SHA256_PATTERN)
+    components: list[CandidateComponentArchiveMetadata]
     created_at: datetime
 
 

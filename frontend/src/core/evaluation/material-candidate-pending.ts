@@ -4,7 +4,11 @@ const MAX_STORAGE_BYTES = 16 * 1024;
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export type CandidateOperationKind = "candidate_create" | "content_open";
+export type CandidateOperationKind =
+  | "candidate_create"
+  | "content_open"
+  | "review_decision"
+  | "batch_archive";
 
 export type PendingCandidateOperation = {
   operationId: string;
@@ -51,7 +55,9 @@ function parseStoredOperations(raw: string | null): StoredCandidateOperation[] {
       !UUID_PATTERN.test(value.operationId) ||
       !("operationKind" in value) ||
       (value.operationKind !== "candidate_create" &&
-        value.operationKind !== "content_open") ||
+        value.operationKind !== "content_open" &&
+        value.operationKind !== "review_decision" &&
+        value.operationKind !== "batch_archive") ||
       Object.keys(value).some(
         (key) => key !== "operationId" && key !== "operationKind",
       )

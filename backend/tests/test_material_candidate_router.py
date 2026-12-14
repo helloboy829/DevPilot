@@ -68,7 +68,7 @@ async def api(tmp_path):
     app.state.evaluation_material_repo = MaterialIntakeRepository(sessions)
     app.state.evaluation_material_store = material_store
     app.state.evaluation_material_candidate_store = candidate_store
-    app.state.evaluation_material_candidate_repo = MaterialCandidateRepository(sessions, candidate_store)
+    app.state.evaluation_material_candidate_repo = MaterialCandidateRepository(sessions, candidate_store, material_store)
 
     @app.middleware("http")
     async def auth(request: Request, call_next):
@@ -259,3 +259,64 @@ async def test_corrupt_ciphertext_consumes_open_operation_and_never_replays(api,
     assert replay.status_code == 409
     receipt = await client.get(f"/api/evaluation/material-candidates/operations/{operation_id}")
     assert receipt.status_code == 200 and "Question one" not in receipt.text
+
+
+@pytest.mark.asyncio
+async def test_review_and_archive_routes_are_explicit_metadata_only_and_reconcile_exact_id(api):
+    client, app, sessions, _ = api
+    async with sessions.begin() as session:
+        await session.execute(insert(t.projects).values(id="project-review", owner_id=str(UUID(int=1)), name="Synthetic review target", created_at="2026-01-01T00:00:00+00:00", result_revision=0))
+        await session.execute(
+            insert(t.project_components).values(
+                id="component-review", project_id="project-review", source_component_id="source-component-review", name_at_link="Synthetic review component", kind="llm", created_at="2026-01-01T00:00:00+00:00"
+            )
+        )
+
+    created = await client.post(BASE, json=create_payload())
+    assert created.status_code == 201, created.text
+    candidate = created.json()
+    review_url = "/api/evaluation/material-batches/batch-a/components/component-a/review-decisions"
+    review_operation = uuid4()
+    review_payload = {
+        "operation_id": str(review_operation),
+        "expected_previous_revision": 0,
+        "decision": "approved",
+        "candidate_revision_id": candidate["revision_id"],
+        "candidate_revision": candidate["revision"],
+        "candidate_hash": candidate["content_sha256"],
+        "quality_report_hash": candidate["quality"]["report_sha256"],
+        "project_id": "project-review",
+        "project_component_id": "component-review",
+        "reason": "Synthetic reviewer verified the exact candidate",
+    }
+    decided = await client.post(review_url, json=review_payload)
+    assert decided.status_code == 201, decided.text
+    assert decided.json()["candidate_hash"] == candidate["content_sha256"]
+    assert "input" not in decided.text and "expected" not in decided.text
+    history = await client.get(review_url)
+    assert history.status_code == 200 and len(history.json()["decisions"]) == 1
+
+    archive_url = "/api/evaluation/material-batches/batch-a/archive"
+    archive_operation = uuid4()
+    archive_payload = {"operation_id": str(archive_operation), "project_id": "project-review", "purpose": "acceptance", "confirmed": True}
+    archived = await client.post(archive_url, json=archive_payload)
+    assert archived.status_code == 201, archived.text
+    document = archived.json()
+    assert document["manifest_component_count"] == 1 and document["included_component_count"] == 1
+    assert document["components"][0]["dataset_id"]
+    assert "Question one" not in archived.text and "Answer" not in archived.text
+    receipt = await client.get(f"/api/evaluation/material-batches/archive-operations/{archive_operation}")
+    assert receipt.status_code == 200 and receipt.json() == document
+    assert "Question one" not in receipt.text and "expected" not in receipt.text
+    replay = await client.post(archive_url, json=archive_payload)
+    assert replay.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_archive_api_rejects_batch_without_an_explicit_decision(api):
+    client, _, _, _ = api
+    response = await client.post(
+        "/api/evaluation/material-batches/batch-a/archive",
+        json={"operation_id": str(uuid4()), "project_id": "missing", "purpose": "acceptance", "confirmed": True},
+    )
+    assert response.status_code == 404

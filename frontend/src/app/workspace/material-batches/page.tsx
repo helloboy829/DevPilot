@@ -17,14 +17,19 @@ import {
   WorkspaceHeader,
 } from "@/components/workspace/workspace-container";
 import { useAuth } from "@/core/auth/AuthProvider";
-import { EvaluationApiHttpError } from "@/core/evaluation/api";
+import { EvaluationApiHttpError, evaluationApi } from "@/core/evaluation/api";
 import {
+  archiveMaterialBatch,
+  createCandidateReviewDecision,
   createMaterialCandidate,
   getMaterialBatch,
+  getMaterialBatchArchive,
+  getMaterialBuildOperation,
   getMaterialCandidateContent,
   getMaterialCandidateOperation,
   getMaterialPreviewReceipt,
   listMaterialBatches,
+  listCandidateReviewDecisions,
   listMaterialCandidates,
   MaterialCandidateWriteRejected,
   MaterialCandidateWriteUnknown,
@@ -37,6 +42,8 @@ import type {
   MaterialCandidateCreate,
   MaterialCandidateList,
   MaterialCandidateMetadata,
+  CandidateReviewDecision,
+  MaterialBatchArchive,
   MaterialPreviewReceipt,
   MaterialPreviewResult,
 } from "@/core/evaluation/material-batches";
@@ -116,6 +123,25 @@ function MaterialBatchesAccountPage({ actor }: { actor: string | null }) {
   const [candidateReceiptLoadingId, setCandidateReceiptLoadingId] = useState<
     string | null
   >(null);
+  const [candidateReviewDecisions, setCandidateReviewDecisions] = useState<
+    Record<string, CandidateReviewDecision[]>
+  >({});
+  const [reviewProjects, setReviewProjects] = useState<
+    Array<{ id: string; name: string }>
+  >([]);
+  const [reviewProjectId, setReviewProjectId] = useState("");
+  const [reviewProjectComponents, setReviewProjectComponents] = useState<
+    Array<{ id: string; name_at_link: string; kind: string }>
+  >([]);
+  const [reviewTargetComponentId, setReviewTargetComponentId] = useState("");
+  const [reviewReason, setReviewReason] = useState("");
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [archivePurpose, setArchivePurpose] = useState<
+    "baseline" | "acceptance"
+  >("acceptance");
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [archiveResult, setArchiveResult] =
+    useState<MaterialBatchArchive | null>(null);
   const [previewArtifact, setPreviewArtifact] = useState<
     MaterialBatchDetail["artifacts"][number] | null
   >(null);
@@ -264,15 +290,39 @@ function MaterialBatchesAccountPage({ actor }: { actor: string | null }) {
       const pending = pendingCandidateOperationsRef.current.find(
         (item) => item.operationId === operationId,
       );
-      const receipt = await getMaterialCandidateOperation(operationId);
+      if (!pending) throw new Error("Pending operation is unavailable");
       if (
-        !pending ||
-        receipt.operation_id !== operationId ||
-        receipt.operation_kind !== pending.operationKind
-      )
-        throw new Error("Candidate operation receipt mismatch");
+        pending.operationKind === "candidate_create" ||
+        pending.operationKind === "content_open"
+      ) {
+        const receipt = await getMaterialCandidateOperation(operationId);
+        if (
+          receipt.operation_id !== operationId ||
+          receipt.operation_kind !== pending.operationKind
+        )
+          throw new Error("Candidate operation receipt mismatch");
+      } else {
+        const receipt = await getMaterialBuildOperation(operationId);
+        if (
+          receipt.operation_id !== operationId ||
+          receipt.operation_kind !== pending.operationKind
+        )
+          throw new Error("Material build operation receipt mismatch");
+        if (pending.operationKind === "batch_archive") {
+          const archive = await getMaterialBatchArchive(operationId);
+          if (archive.operation_id !== operationId)
+            throw new Error("Archive receipt mismatch");
+          setArchiveResult(archive);
+        }
+      }
       if (!confirmCandidateOperation(operationId, pending.operationKind))
         throw new Error("Candidate operation journal cleanup failed");
+      if (
+        pending.operationKind === "review_decision" &&
+        selected &&
+        candidateComponentId
+      )
+        await loadReviewDecisions(selected.id, candidateComponentId);
     } catch {
       markCandidateOperationUnresolved(operationId);
     } finally {
@@ -284,6 +334,13 @@ function MaterialBatchesAccountPage({ actor }: { actor: string | null }) {
     candidateEpoch.current += 1;
     setCandidateComponentId(null);
     setCandidateList(null);
+    setCandidateReviewDecisions({});
+    setReviewProjects([]);
+    setReviewProjectId("");
+    setReviewProjectComponents([]);
+    setReviewTargetComponentId("");
+    setReviewReason("");
+    setArchiveResult(null);
     setCandidateError(null);
     setCandidateNotice(null);
     setCandidateEditorOpen(false);
@@ -395,9 +452,36 @@ function MaterialBatchesAccountPage({ actor }: { actor: string | null }) {
     setCandidateLoading(true);
     let loaded = false;
     try {
-      const result = await listMaterialCandidates(selected.id, componentId);
+      const [result, projectList] = await Promise.all([
+        listMaterialCandidates(selected.id, componentId),
+        evaluationApi<{ projects: Array<{ id: string; name: string }> }>(
+          "evaluation/projects",
+          undefined,
+          "GET",
+          262144,
+        ),
+      ]);
       if (epoch === candidateEpoch.current) {
         setCandidateList(result);
+        setReviewProjects(projectList.projects);
+        const decisionEntries = await Promise.all(
+          selected.components.map(
+            async (component) =>
+              [
+                component.component_id,
+                await listCandidateReviewDecisions(
+                  selected.id,
+                  component.component_id,
+                ),
+              ] as const,
+          ),
+        );
+        if (epoch !== candidateEpoch.current) return false;
+        setCandidateReviewDecisions(
+          Object.fromEntries(
+            decisionEntries.map(([id, value]) => [id, value.decisions]),
+          ),
+        );
         loaded = true;
       }
     } catch {
@@ -409,6 +493,225 @@ function MaterialBatchesAccountPage({ actor }: { actor: string | null }) {
       if (epoch === candidateEpoch.current) setCandidateLoading(false);
     }
     return loaded && epoch === candidateEpoch.current;
+  }
+
+  async function loadReviewDecisions(batchId: string, componentId: string) {
+    const result = await listCandidateReviewDecisions(batchId, componentId);
+    setCandidateReviewDecisions((current) => ({
+      ...current,
+      [componentId]: result.decisions,
+    }));
+    return result.decisions;
+  }
+
+  async function chooseReviewProject(projectId: string) {
+    setReviewProjectId(projectId);
+    setReviewProjectComponents([]);
+    setReviewTargetComponentId("");
+    if (!projectId) return;
+    try {
+      const result = await evaluationApi<{
+        components: Array<{ id: string; name_at_link: string; kind: string }>;
+      }>(
+        `evaluation/projects/${encodeURIComponent(projectId)}/components`,
+        undefined,
+        "GET",
+        262144,
+      );
+      setReviewProjectComponents(result.components);
+      const materialComponent = selected?.components.find(
+        (item) => item.component_id === candidateComponentId,
+      );
+      const compatible = result.components.find(
+        (item) => item.kind === materialComponent?.kind,
+      );
+      setReviewTargetComponentId(compatible?.id ?? "");
+    } catch {
+      setCandidateError(
+        zh
+          ? "无法加载目标项目组件映射。"
+          : "Could not load target project component mapping.",
+      );
+    }
+  }
+
+  async function submitReviewDecision(
+    decision: "approved" | "rejected" | "changes_requested" | "excluded",
+  ) {
+    if (
+      !selected ||
+      !candidateComponentId ||
+      reviewBusy ||
+      !candidatePendingStorageReady ||
+      !reviewReason.trim()
+    )
+      return;
+    const component = selected.components.find(
+      (item) => item.component_id === candidateComponentId,
+    );
+    const decisions = candidateReviewDecisions[candidateComponentId] ?? [];
+    const latest = decisions.at(-1);
+    const candidate = candidateList?.input.at(-1);
+    if (
+      decision !== "excluded" &&
+      (!candidate ||
+        (candidate.quality.status === "blocked" && decision === "approved") ||
+        !reviewProjectId ||
+        !reviewTargetComponentId)
+    ) {
+      setCandidateError(
+        zh
+          ? "审核必须绑定输入候选和现存项目组件；受阻候选不能批准。"
+          : "Review must bind an input candidate and existing project component; blocked candidates cannot be approved.",
+      );
+      return;
+    }
+    if (
+      decision === "excluded" &&
+      !window.confirm(
+        zh
+          ? `明确排除组件 ${component?.name ?? candidateComponentId}？该组件仍保留在批次分母中。`
+          : `Explicitly exclude ${component?.name ?? candidateComponentId}? It remains in the frozen batch denominator.`,
+      )
+    )
+      return;
+    const operationId = crypto.randomUUID();
+    setReviewBusy(true);
+    setCandidateError(null);
+    try {
+      rememberCandidateOperation(operationId, "review_decision");
+      const result = await createCandidateReviewDecision(
+        selected.id,
+        candidateComponentId,
+        {
+          expected_previous_revision: latest?.revision ?? 0,
+          decision,
+          candidate_revision_id:
+            decision === "excluded" ? null : candidate!.revision_id,
+          candidate_revision:
+            decision === "excluded" ? null : candidate!.revision,
+          candidate_hash:
+            decision === "excluded" ? null : candidate!.content_sha256,
+          quality_report_hash:
+            decision === "excluded" ? null : candidate!.quality.report_sha256,
+          project_id: decision === "excluded" ? null : reviewProjectId || null,
+          project_component_id:
+            decision === "excluded" ? null : reviewTargetComponentId || null,
+          reason: reviewReason.trim(),
+        },
+        operationId,
+      );
+      if (result.operation_id !== operationId || result.decision !== decision)
+        throw new Error("Review decision response mismatch");
+      if (!confirmCandidateOperation(operationId, "review_decision"))
+        throw new Error(
+          "Review decision saved; reconcile its original operation ID",
+        );
+      await loadReviewDecisions(selected.id, candidateComponentId);
+      setReviewReason("");
+      setCandidateNotice(
+        zh
+          ? "审核决定已追加；候选和既有决定未被覆盖。"
+          : "Review decision appended; candidate and earlier decisions were not overwritten.",
+      );
+    } catch (error) {
+      markCandidateOperationUnresolved(operationId);
+      setCandidateError(
+        error instanceof Error
+          ? error.message
+          : zh
+            ? "审核结果未知。只查询原操作 ID，不要重发。"
+            : "Review result unknown. Reconcile only the original operation ID; do not resend.",
+      );
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
+  async function archiveReviewedBatch() {
+    if (
+      !selected ||
+      !reviewProjectId ||
+      archiveBusy ||
+      !candidatePendingStorageReady
+    )
+      return;
+    const decisions = selected.components.map((component) =>
+      candidateReviewDecisions[component.component_id]?.at(-1),
+    );
+    if (
+      decisions.some(
+        (decision) =>
+          !decision || !["approved", "excluded"].includes(decision.decision),
+      )
+    ) {
+      setCandidateError(
+        zh
+          ? "每个清单组件都必须有最新的明确批准或排除决定。"
+          : "Every manifest component needs a current explicit approval or exclusion decision.",
+      );
+      return;
+    }
+    if (
+      decisions.some(
+        (decision) =>
+          decision?.decision === "approved" &&
+          decision.project_id !== reviewProjectId,
+      )
+    ) {
+      setCandidateError(
+        zh
+          ? "所有批准的组件必须绑定同一个目标项目。"
+          : "All approved components must be mapped to the same target project.",
+      );
+      return;
+    }
+    if (
+      !window.confirm(
+        zh
+          ? "归档会创建新草稿数据集；不会冻结、创建计划或运行，参考候选不会复制。是否继续？"
+          : "Archive creates new draft datasets only; it will not freeze, create plans, or run evaluation, and reference candidates are not copied. Continue?",
+      )
+    )
+      return;
+    const operationId = crypto.randomUUID();
+    setArchiveBusy(true);
+    setCandidateError(null);
+    try {
+      rememberCandidateOperation(operationId, "batch_archive");
+      const result = await archiveMaterialBatch(
+        selected.id,
+        reviewProjectId,
+        archivePurpose,
+        operationId,
+      );
+      if (
+        result.operation_id !== operationId ||
+        result.manifest_component_count !== selected.component_count
+      )
+        throw new Error("Archive response mismatch");
+      if (!confirmCandidateOperation(operationId, "batch_archive"))
+        throw new Error("Archive completed; reconcile its original receipt");
+      setArchiveResult(result);
+      const refreshed = await getMaterialBatch(selected.id);
+      setSelected(refreshed);
+      setCandidateNotice(
+        zh
+          ? "已归档为草稿数据集。请在评测计划面板单独创建 DAT-02 输入快照。"
+          : "Archived as draft datasets. Create the DAT-02 input snapshot separately from the evaluation-plan panel.",
+      );
+    } catch (error) {
+      markCandidateOperationUnresolved(operationId);
+      setCandidateError(
+        error instanceof Error
+          ? error.message
+          : zh
+            ? "归档结果未知。仅查询原操作 ID。"
+            : "Archive result unknown. Reconcile only the original operation ID.",
+      );
+    } finally {
+      setArchiveBusy(false);
+    }
   }
 
   async function saveCandidate() {
@@ -1162,6 +1465,255 @@ function MaterialBatchesAccountPage({ actor }: { actor: string | null }) {
                       </button>
                     </div>
                   )}
+                  <section
+                    className="bg-muted/20 space-y-3 rounded border p-3"
+                    aria-label={
+                      zh ? "人工审核与归档" : "Human review and archive"
+                    }
+                  >
+                    <h4 className="font-semibold">
+                      {zh
+                        ? "人工确认与项目归档"
+                        : "Human review and project archive"}
+                    </h4>
+                    <p className="text-muted-foreground text-sm">
+                      {zh
+                        ? "规则通过不等于批准。输入候选批准后只归档为新草稿数据集；参考答案候选仍留在加密候选区，由 DAT-02 单独审核。"
+                        : "Rule pass is not approval. Approved input candidates archive only as new draft datasets; reference candidates remain encrypted and are reviewed separately under DAT-02."}
+                    </p>
+                    <div className="grid gap-3 md:grid-cols-2">
+                      <label className="space-y-1 text-sm">
+                        <span>
+                          {zh
+                            ? "目标项目（显式选择）"
+                            : "Target project (explicit selection)"}
+                        </span>
+                        <select
+                          className="bg-background w-full rounded border p-2"
+                          value={reviewProjectId}
+                          onChange={(event) =>
+                            void chooseReviewProject(event.target.value)
+                          }
+                        >
+                          <option value="">
+                            {zh ? "选择项目" : "Select project"}
+                          </option>
+                          {reviewProjects.map((project) => (
+                            <option key={project.id} value={project.id}>
+                              {project.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="space-y-1 text-sm">
+                        <span>
+                          {zh
+                            ? "批准候选的项目组件映射"
+                            : "Project component mapping for approval"}
+                        </span>
+                        <select
+                          className="bg-background w-full rounded border p-2"
+                          value={reviewTargetComponentId}
+                          onChange={(event) =>
+                            setReviewTargetComponentId(event.target.value)
+                          }
+                          disabled={!reviewProjectId}
+                        >
+                          <option value="">
+                            {zh ? "显式映射组件" : "Select mapped component"}
+                          </option>
+                          {reviewProjectComponents.map((component) => (
+                            <option key={component.id} value={component.id}>
+                              {component.name_at_link} · {component.kind}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                    <label className="block space-y-1 text-sm">
+                      <span>
+                        {zh
+                          ? "审核理由或排除理由"
+                          : "Review or exclusion reason"}
+                      </span>
+                      <textarea
+                        className="bg-background min-h-16 w-full rounded border p-2"
+                        maxLength={1000}
+                        value={reviewReason}
+                        onChange={(event) =>
+                          setReviewReason(event.target.value)
+                        }
+                      />
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        className="rounded border px-3 py-2 text-sm"
+                        type="button"
+                        disabled={
+                          reviewBusy ||
+                          candidateSaving ||
+                          !candidatePendingStorageReady ||
+                          !candidateList?.input.length
+                        }
+                        onClick={() => void submitReviewDecision("approved")}
+                      >
+                        {zh
+                          ? "明确批准最新输入候选"
+                          : "Explicitly approve latest input candidate"}
+                      </button>
+                      <button
+                        className="rounded border px-3 py-2 text-sm"
+                        type="button"
+                        disabled={
+                          reviewBusy ||
+                          !candidatePendingStorageReady ||
+                          !candidateList?.input.length
+                        }
+                        onClick={() => void submitReviewDecision("rejected")}
+                      >
+                        {zh
+                          ? "拒绝最新输入候选"
+                          : "Reject latest input candidate"}
+                      </button>
+                      <button
+                        className="rounded border px-3 py-2 text-sm"
+                        type="button"
+                        disabled={
+                          reviewBusy ||
+                          !candidatePendingStorageReady ||
+                          !candidateList?.input.length
+                        }
+                        onClick={() =>
+                          void submitReviewDecision("changes_requested")
+                        }
+                      >
+                        {zh ? "要求修改" : "Request changes"}
+                      </button>
+                      <button
+                        className="rounded border px-3 py-2 text-sm"
+                        type="button"
+                        disabled={reviewBusy || !candidatePendingStorageReady}
+                        onClick={() => void submitReviewDecision("excluded")}
+                      >
+                        {zh
+                          ? "明确排除该清单组件"
+                          : "Explicitly exclude this manifest component"}
+                      </button>
+                    </div>
+                    <div className="space-y-1 text-sm">
+                      <p className="font-medium">
+                        {zh
+                          ? "完整清单分母 / 最新决定"
+                          : "Full manifest denominator / latest decisions"}
+                      </p>
+                      {selected.components.map((component) => {
+                        const latest =
+                          candidateReviewDecisions[component.component_id]?.at(
+                            -1,
+                          );
+                        return (
+                          <p
+                            key={component.component_id}
+                            className="flex flex-wrap items-center gap-2"
+                          >
+                            <span>
+                              {component.name} ({component.component_id})
+                            </span>
+                            <span>
+                              {latest
+                                ? `${latest.decision} · r${latest.revision}`
+                                : zh
+                                  ? "待审核"
+                                  : "pending review"}
+                            </span>
+                            <button
+                              className="rounded border px-2 py-1"
+                              type="button"
+                              onClick={() =>
+                                void loadCandidates(component.component_id)
+                              }
+                            >
+                              {zh ? "打开组件审核" : "Open component review"}
+                            </button>
+                          </p>
+                        );
+                      })}
+                    </div>
+                    <div className="flex flex-wrap items-end gap-2 border-t pt-3">
+                      <label className="space-y-1 text-sm">
+                        <span>
+                          {zh ? "新数据集用途" : "New dataset purpose"}
+                        </span>
+                        <select
+                          className="bg-background rounded border p-2"
+                          value={archivePurpose}
+                          onChange={(event) =>
+                            setArchivePurpose(
+                              event.target.value as "baseline" | "acceptance",
+                            )
+                          }
+                        >
+                          <option value="baseline">baseline</option>
+                          <option value="acceptance">acceptance</option>
+                        </select>
+                      </label>
+                      <button
+                        className="bg-primary text-primary-foreground rounded px-3 py-2 text-sm"
+                        type="button"
+                        disabled={
+                          archiveBusy ||
+                          reviewBusy ||
+                          !reviewProjectId ||
+                          !candidatePendingStorageReady ||
+                          selected.status !== "open"
+                        }
+                        onClick={() => void archiveReviewedBatch()}
+                      >
+                        {archiveBusy
+                          ? zh
+                            ? "正在归档…"
+                            : "Archiving…"
+                          : zh
+                            ? "归档为新草稿数据集"
+                            : "Archive as new draft datasets"}
+                      </button>
+                    </div>
+                    {archiveResult?.batch_id === selected.id && (
+                      <div className="rounded border p-3 text-sm" role="status">
+                        <p>
+                          {zh ? "归档回执" : "Archive receipt"}:{" "}
+                          {archiveResult.archive_sha256}
+                        </p>
+                        <p>
+                          {zh ? "清单" : "Manifest"}:{" "}
+                          {archiveResult.manifest_component_count} ·{" "}
+                          {zh ? "纳入" : "included"}:{" "}
+                          {archiveResult.included_component_count} ·{" "}
+                          {zh ? "明确排除" : "explicitly excluded"}:{" "}
+                          {archiveResult.excluded_component_count}
+                        </p>
+                        <p>
+                          {zh
+                            ? "未归档的 reference 候选修订"
+                            : "Unarchived reference candidate revisions"}
+                          : {archiveResult.unarchived_reference_candidate_count}
+                        </p>
+                        {archiveResult.components
+                          .filter((item) => item.dataset_id)
+                          .map((item) => (
+                            <p key={item.component_id}>
+                              {item.component_id}: dataset {item.dataset_id} ·
+                              SHA256 {item.dataset_hash}
+                            </p>
+                          ))}
+                        <p>
+                          {zh
+                            ? "数据集目前为 draft。请在评测计划面板单独创建 v2 输入快照；归档未创建计划或运行，也未冻结数据。"
+                            : "Datasets remain draft. Create a v2 input snapshot separately from the evaluation plan panel; archive did not create plans/runs or freeze datasets."}
+                        </p>
+                      </div>
+                    )}
+                  </section>
                   {candidateEditorOpen && (
                     <div
                       role="region"
