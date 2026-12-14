@@ -393,7 +393,7 @@ async def test_running_cancel_drains_in_flight_tasks_before_releasing_quota(prep
     repo = repository(prepared, policy)
     await repo.initialize()
     row = await admit(repo, prepared)
-    entered, drained = asyncio.Event(), asyncio.Event()
+    entered, draining, release_drain, drained = (asyncio.Event() for _ in range(4))
     active = 0
 
     async def collect(*args, **kwargs):
@@ -403,14 +403,23 @@ async def test_running_cancel_drains_in_flight_tasks_before_releasing_quota(prep
         try:
             await asyncio.sleep(30)
         finally:
+            # Hold the collector's cancellation cleanup at a deterministic
+            # barrier so the assertion observes quota while work is draining,
+            # rather than racing the worker's valid release after cleanup.
+            draining.set()
+            await release_drain.wait()
             active -= 1
             drained.set()
 
     monkeypatch.setattr("app.evaluation.execution.collect_json_attempt", collect)
     task = asyncio.create_task(QAExecutionWorker(repo, repo.config_getter).run_once())
     await asyncio.wait_for(entered.wait(), 5)
-    state = await repo.cancel("owner", prepared[2], row["id"])
-    assert state["reservation_held"] and active
+    try:
+        state = await repo.cancel("owner", prepared[2], row["id"])
+        await asyncio.wait_for(draining.wait(), 5)
+        assert state["reservation_held"] and active == 1
+    finally:
+        release_drain.set()
     await asyncio.wait_for(task, 5)
     assert drained.is_set() and active == 0
     assert not (await repo.get_execution("owner", prepared[2], row["id"]))["reservation_held"]
