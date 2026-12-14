@@ -319,9 +319,10 @@
   - Migration/recovery/registry bundle: **31 passed / 1 PostgreSQL-only skip**; DAT-02 model/router/repository/migration bundle: **27 passed / 1 PostgreSQL-only skip**. The owner-scoped snapshot sample-ID endpoint returns no input/reference body to non-owners.
   - Reveal/revoke race follow-up on `8c7e0c53543b6beac40b37cc00fd073d8b66461d`: repository + router suites **19 passed**; the barrier regression confirms an in-flight reveal is denied and audited if revocation commits during artifact read. Actions run `49168612782` passed both lint jobs for that exact source SHA; functional checks were skipped while PR #11 remained draft.
   - Full Linux/Python 3.12 consumer revalidation: run `49325421383` on `c2a9d6873f1aa300ff68145324a3a85155ff2703` passed **17/17 checks**; four backend pytest shards **14,115 passed / 34 skipped / 0 failed**, Blocking IO, domain, frontend, E2E, and PostgreSQL checks included. The same run passed the synchronized cancellation-drain regression and DAT-02 PostgreSQL migration parity. The prior docs-only SHA `12fabe2b62019d6488ee6b5427a048a6f15ebe6d` exposed an ordering-sensitive assertion; a cleanup barrier now proves the quota-held-during-drain invariant without a scheduler race.
+  - Revalidated on exact source SHA `20caf76a901d807e3139dfb016d2270c17a7a912`: Actions run `49331808711` passed **17/17**, with **14,115 pytest passes / 34 skips / 0 failures** across four Ubuntu/Python 3.12 shards. The barrier regression passed with real worker concurrency; DAT-02 PostgreSQL parity, frontend, E2E, Blocking IO, domain and lint gates also passed.
   - Full `test_qa_evidence.py`: **54 passed / 2 failed** due Windows directory-fsync behavior in the existing encrypted-artifact writer; the new revoked-review/assessment regression passes. Ruff check/format and `git diff --check` passed for touched backend code.
 
-  Linux/Python 3.12 full backend/Blocking IO and PostgreSQL parity remain unverified. Exact-SHA Actions are lint-only because the PR is draft. No full consumer acceptance is claimed.
+  Current full consumer acceptance: exact source SHA `20caf76a901d807e3139dfb016d2270c17a7a912`, Actions run `49331808711`, **17/17 checks successful**, including Ubuntu/Python 3.12 backend shards, Blocking IO, PostgreSQL 17 migration parity, frontend and E2E. Earlier Windows failures above are retained as platform-specific evidence, not used to negate the successful Linux gates. No deployment or user acceptance is claimed.
 
 ## Task 7: Add Frontend Status, Plan Binding, and Reveal Boundaries
 
@@ -360,15 +361,15 @@
   python scripts/pnpm.py format
   python scripts/pnpm.py test
   ```
-  Windows evidence through 2026-12-14, focused slices only (full cross-platform acceptance remains open):
+  Evidence history (Windows-focused runs and exact-SHA CI; focused runs below retain their original scope):
 
   - Frontend: full Rstest **1523 passed / 0 failed / 0 skipped**, `python scripts/pnpm.py check` and Prettier passed. Synthetic plan/results/reference Playwright **14 passed** on `c3ac47dc3fce6216273e482974f56e11bab2c03f` with the local Next dev server. The default production-build webServer startup separately timed out; it is not a pass.
   - Reference API/repository/models/migration: **27 passed / 1 PostgreSQL-only skip**. Migration/recovery/registry child-binding slice: **31 passed / 1 PostgreSQL-only skip**. PostgreSQL was not configured; these skips are missing evidence.
   - Consumer gates: performance-run repository **31 passed**; evidence/assessment/review compatibility **110 passed**; same-benchmark retests **29 passed**. The integrated v2 consumer selection **21 passed / 384 deselected** excludes only the worker acceptance-criteria case blocked by Windows directory `fsync`. Focused v2 blind case DTO + evidence-router suite: **16 passed**, including a regression whose RED observed `reference_status` leaking from `open_case`. Full evidence suite **54 passed / 2 failed** for the existing Windows directory-fsync artifact durability expectations.
   - Added concurrency/authorization hardening: v2 plan/use validation row-locks exact reference revisions while reading append-only decisions, serializing new admission with revoke; historical reads do not take that new-use lock. A regression spy plus adjacent plan/reference/scenario suite passed **64 tests**. Retests preserve an old archive and block v2 recomputation when a reference is revoked, including a concurrency-barrier race test; benchmark equivalence pins dual-snapshot IDs/hashes/policy while preserving v1.
-  - GitHub Actions functional workflows are skipped because PR #11 is draft. Source/test heads through `c92b6df822da6efa22b1a45c02b572d92af01d83` and documentation-only follow-ups had successful lint jobs, while the current head `f1908160e4d06ec6d937d5b302e786a878b9f695` completed both lints in Actions run `49155124978`. The subsequent documentation updates are documentation-only; latest docs SHA `15fa40ecec8386ff1d744e4895040c27bb5e9dd9` completed both lint checks in Actions run `49156511588`; functional workflows are skipped while PR #11 remains draft. Linux/Python 3.12 and PostgreSQL parity are not established. The Docker Engine is not available in this host and `TEST_POSTGRES_URI` is unset.
+  - Exact-SHA CI now completed on ready-for-review PR #11: `20caf76a901d807e3139dfb016d2270c17a7a912`, Actions run `49331808711`, **17/17 checks successful**. This includes frontend unit/check, Chromium E2E, Ubuntu/Python 3.12 backend shards, Blocking IO, and PostgreSQL 17 DAT-02 migration parity. A subsequent CI run on a documentation-only descendant exposed a scheduler-sensitive quota-drain test assertion; its barrier was adjusted for the actual two-worker concurrency and this exact current source SHA passed all checks.
 
-  This evidence does not complete Task 6 full backend/Blocking IO acceptance or Task 8 Linux/PostgreSQL/merge/deploy/user acceptance. No target/model call was performed.
+  Task 6 consumer gates and Task 8 migration/Linux/PostgreSQL verification steps 1–3 are complete on the cited exact source SHAs. Review/merge, deployment and user acceptance remain separate, outstanding gates; no target/model call was performed.
 
 ## Task 8: SQLite/PostgreSQL/Browser Compatibility and Documentation
 
@@ -387,15 +388,17 @@
 
 - [x] **Step 3: Update current-state documentation from actual evidence.**
 
-  Updated `docs/DevPilot_Delivery_Status.md` and this plan with exact source SHAs, initial CI failure causes and fixes, Linux/Python 3.12 and PostgreSQL 17 results, 17/17 Actions evidence on `c2a9d6873f1aa300ff68145324a3a85155ff2703` (run `49325421383`), and explicit open boundaries: PR unmerged, deployment and user acceptance outstanding. Source-SHA checks are not attributed to a future merge SHA.
+  Updated `docs/DevPilot_Delivery_Status.md` and this plan with exact source SHAs, initial CI failures and fixes, Linux/Python 3.12 and PostgreSQL 17 results, and 17/17 Actions evidence on `20caf76a901d807e3139dfb016d2270c17a7a912` (run `49331808711`). Explicit remaining boundaries are recorded: PR #11 is ready/open/mergeable but unmerged; no individual reviewer is assigned, and deployment/user acceptance remain outstanding. Source-SHA checks are not attributed to a future merge SHA.
 
-- [ ] **Step 4: Commit documentation and request review.**
+- [x] **Step 4: Commit documentation and make the PR ready for review.**
 
   ```powershell
   git diff --check
   git add docs README.md README_zh.md
   git commit -m "docs(dat02): record reference lifecycle delivery evidence"
   ```
+
+  The updated status and plan are committed on this isolated branch. PR #11 was moved to ready-for-review with user authorization; it is open and mergeable. No individual reviewer was assigned.
 
 ## Implementation Order and Exit Gates
 
