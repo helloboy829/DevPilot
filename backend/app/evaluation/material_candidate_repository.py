@@ -22,13 +22,17 @@ from app.evaluation.material_candidates import (
     CandidateIssueSummary,
     CandidateOperationReceipt,
     CandidateQualitySummary,
+    CandidateReviewDecisionCreate,
+    CandidateReviewDecisionMetadata,
     CandidateRevisionCreate,
     CandidateRevisionMetadata,
     CandidateRevisionSummary,
     CandidateSourceBinding,
+    MaterialBuildOperationReceipt,
     assess_candidate,
     candidate_hash,
 )
+from app.evaluation.references import operation_receipt_hash, operation_request_hash
 from app.evaluation.repository import Conflict, NotFound
 
 _MANIFEST_VERSION = 1
@@ -433,6 +437,238 @@ class MaterialCandidateRepository:
                 issues=[CandidateIssueSummary.model_validate(issue) for issue in report["issue_codes"]],
             ),
         )
+
+    @staticmethod
+    def _review_metadata(row) -> CandidateReviewDecisionMetadata:
+        return CandidateReviewDecisionMetadata(
+            id=row["id"],
+            operation_id=UUID(row["operation_id"]),
+            batch_id=row["batch_id"],
+            component_id=row["component_id"],
+            revision=row["revision"],
+            decision=row["decision"],
+            candidate_revision_id=row["candidate_revision_id"],
+            candidate_revision=row["candidate_revision"],
+            candidate_hash=row["candidate_sha256"],
+            quality_report_hash=row["quality_report_sha256"],
+            project_id=row["project_id"],
+            project_component_id=row["project_component_id"],
+            reason=row["reason"],
+            actor_id=row["actor_id"],
+            created_at=_datetime(row["created_at"]),
+        )
+
+    async def record_review_decision(
+        self,
+        owner: str,
+        batch_id: str,
+        component_id: str,
+        payload: CandidateReviewDecisionCreate | dict,
+        *,
+        actor_id: str,
+    ) -> CandidateReviewDecisionMetadata:
+        if not actor_id or len(actor_id) > 64:
+            raise ValueError("Invalid actor")
+        if not isinstance(payload, CandidateReviewDecisionCreate):
+            payload = CandidateReviewDecisionCreate.model_validate(payload)
+        operation_id = str(payload.operation_id)
+        request_document = {
+            "kind": "review_decision",
+            "batch_id": batch_id,
+            "component_id": component_id,
+            **payload.model_dump(mode="json", exclude={"operation_id"}),
+        }
+        request_sha256 = operation_request_hash(request_document)
+        decision_id = uuid4().hex
+        created_at = _iso(_now())
+
+        try:
+            async with self.sf() as session:
+                async with session.begin():
+                    batch = (await session.execute(select(t.material_batches.c.status).where(t.material_batches.c.id == batch_id, t.material_batches.c.owner_id == owner).with_for_update())).mappings().first()
+                    if batch is None:
+                        raise NotFound
+                    if batch["status"] != "open":
+                        raise Conflict
+                    component = (
+                        await session.execute(
+                            select(t.material_components.c.component_id).where(
+                                t.material_components.c.batch_id == batch_id,
+                                t.material_components.c.component_id == component_id,
+                            )
+                        )
+                    ).first()
+                    if component is None:
+                        raise NotFound
+                    prior = (
+                        (
+                            await session.execute(
+                                select(t.material_candidate_review_decisions.c.revision).where(
+                                    t.material_candidate_review_decisions.c.batch_id == batch_id,
+                                    t.material_candidate_review_decisions.c.component_id == component_id,
+                                )
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    current_revision = max(prior, default=0)
+                    if current_revision != payload.expected_previous_revision:
+                        raise Conflict
+
+                    if payload.candidate_revision_id is not None:
+                        candidate = (
+                            (
+                                await session.execute(
+                                    select(t.material_candidate_revisions).where(
+                                        t.material_candidate_revisions.c.id == payload.candidate_revision_id,
+                                        t.material_candidate_revisions.c.batch_id == batch_id,
+                                        t.material_candidate_revisions.c.component_id == component_id,
+                                        t.material_candidate_revisions.c.owner_id == owner,
+                                        t.material_candidate_revisions.c.candidate_kind == "input",
+                                        t.material_candidate_revisions.c.revision == payload.candidate_revision,
+                                        t.material_candidate_revisions.c.content_sha256 == payload.candidate_hash,
+                                    )
+                                )
+                            )
+                            .mappings()
+                            .first()
+                        )
+                        if candidate is None:
+                            raise Conflict
+                        latest_candidate_revision = await self._latest_revision(session, batch_id, component_id, "input")
+                        if latest_candidate_revision != payload.candidate_revision:
+                            raise Conflict
+                        report = (
+                            (
+                                await session.execute(
+                                    select(t.material_quality_reports).where(
+                                        t.material_quality_reports.c.candidate_revision_id == payload.candidate_revision_id,
+                                        t.material_quality_reports.c.candidate_content_sha256 == payload.candidate_hash,
+                                        t.material_quality_reports.c.report_sha256 == payload.quality_report_hash,
+                                    )
+                                )
+                            )
+                            .mappings()
+                            .first()
+                        )
+                        if report is None or (payload.decision == "approved" and report["status"] == "blocked"):
+                            raise Conflict
+                        if _datetime(candidate["retention_until"]) <= _now():
+                            raise Conflict
+
+                    if payload.project_id is not None:
+                        target = (
+                            await session.execute(
+                                select(t.project_components.c.id)
+                                .select_from(t.project_components.join(t.projects, t.projects.c.id == t.project_components.c.project_id))
+                                .where(
+                                    t.project_components.c.project_id == payload.project_id,
+                                    t.project_components.c.id == payload.project_component_id,
+                                    t.projects.c.owner_id == owner,
+                                )
+                            )
+                        ).first()
+                        if target is None:
+                            raise NotFound
+
+                    collisions = (await session.execute(select(t.material_candidate_operations.c.operation_id).where(t.material_candidate_operations.c.operation_id == operation_id))).first()
+                    if collisions is None:
+                        collisions = (await session.execute(select(t.evaluation_dat02_operations.c.operation_id).where(t.evaluation_dat02_operations.c.operation_id == operation_id))).first()
+                    if collisions is None:
+                        collisions = (await session.execute(select(t.evaluation_dat02_operation_claims.c.operation_id).where(t.evaluation_dat02_operation_claims.c.operation_id == operation_id))).first()
+                    if collisions is not None:
+                        raise Conflict
+                    if (await session.execute(select(t.material_build_operations.c.operation_id).where(t.material_build_operations.c.operation_id == operation_id))).first() is not None:
+                        raise Conflict
+
+                    row = {
+                        "id": decision_id,
+                        "operation_id": operation_id,
+                        "batch_id": batch_id,
+                        "component_id": component_id,
+                        "revision": current_revision + 1,
+                        "owner_id": owner,
+                        "decision": payload.decision,
+                        "candidate_revision_id": payload.candidate_revision_id,
+                        "candidate_revision": payload.candidate_revision,
+                        "candidate_sha256": payload.candidate_hash,
+                        "quality_report_sha256": payload.quality_report_hash,
+                        "project_id": payload.project_id,
+                        "project_component_id": payload.project_component_id,
+                        "reason": payload.reason,
+                        "actor_id": actor_id,
+                        "request_sha256": request_sha256,
+                        "created_at": created_at,
+                    }
+                    receipt_document = {
+                        "operation_id": operation_id,
+                        "operation_kind": "review_decision",
+                        "owner_id": owner,
+                        "batch_id": batch_id,
+                        "resource_id": decision_id,
+                        "request_sha256": request_sha256,
+                        "outcome": "committed",
+                        "created_at": created_at,
+                    }
+                    row["receipt_sha256"] = operation_receipt_hash(receipt_document)
+                    await session.execute(insert(t.material_candidate_review_decisions).values(**row))
+                    await session.execute(
+                        insert(t.material_build_operations).values(
+                            operation_id=operation_id,
+                            operation_kind="review_decision",
+                            owner_id=owner,
+                            batch_id=batch_id,
+                            resource_id=decision_id,
+                            request_sha256=request_sha256,
+                            outcome="committed",
+                            receipt_sha256=row["receipt_sha256"],
+                            created_at=created_at,
+                        )
+                    )
+        except IntegrityError:
+            raise Conflict from None
+        return self._review_metadata(row)
+
+    async def list_review_decisions(self, owner: str, batch_id: str, component_id: str) -> list[CandidateReviewDecisionMetadata]:
+        async with self.sf() as session:
+            batch = (await session.execute(select(t.material_batches.c.id).where(t.material_batches.c.id == batch_id, t.material_batches.c.owner_id == owner))).first()
+            if batch is None:
+                raise NotFound
+            component = (await session.execute(select(t.material_components.c.component_id).where(t.material_components.c.batch_id == batch_id, t.material_components.c.component_id == component_id))).first()
+            if component is None:
+                raise NotFound
+            rows = (
+                (
+                    await session.execute(
+                        select(t.material_candidate_review_decisions)
+                        .where(t.material_candidate_review_decisions.c.batch_id == batch_id, t.material_candidate_review_decisions.c.component_id == component_id)
+                        .order_by(t.material_candidate_review_decisions.c.revision)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            return [self._review_metadata(row) for row in rows]
+
+    async def get_build_operation_receipt(self, owner: str, operation_id: UUID) -> MaterialBuildOperationReceipt:
+        if not isinstance(operation_id, UUID):
+            raise ValueError("Invalid operation ID")
+        async with self.sf() as session:
+            row = (await session.execute(select(t.material_build_operations).where(t.material_build_operations.c.operation_id == str(operation_id), t.material_build_operations.c.owner_id == owner))).mappings().first()
+            if row is None:
+                raise NotFound
+            row = dict(row)
+            if operation_receipt_hash({key: row[key] for key in ("operation_id", "operation_kind", "owner_id", "batch_id", "resource_id", "request_sha256", "outcome", "created_at")}) != row["receipt_sha256"]:
+                raise Conflict
+            return MaterialBuildOperationReceipt(
+                operation_id=UUID(row["operation_id"]),
+                operation_kind=row["operation_kind"],
+                batch_id=row["batch_id"],
+                resource_id=row["resource_id"],
+                outcome=row["outcome"],
+                created_at=_datetime(row["created_at"]),
+            )
 
     async def list_revisions(
         self,

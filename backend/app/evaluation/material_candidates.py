@@ -76,6 +76,61 @@ class CandidateRevisionCreate(StrictDTO):
         return self
 
 
+class CandidateReviewDecisionCreate(StrictDTO):
+    operation_id: UUID
+    expected_previous_revision: int = Field(ge=0)
+    decision: Literal["approved", "rejected", "changes_requested", "excluded"]
+    candidate_revision_id: str | None = Field(default=None, min_length=1, max_length=32)
+    candidate_revision: int | None = Field(default=None, ge=1)
+    candidate_hash: str | None = Field(default=None, pattern=_SHA256_PATTERN)
+    quality_report_hash: str | None = Field(default=None, pattern=_SHA256_PATTERN)
+    project_id: str | None = Field(default=None, min_length=1, max_length=64)
+    project_component_id: str | None = Field(default=None, min_length=1, max_length=64)
+    reason: str = Field(min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def coherent_binding(self):
+        candidate_fields = (self.candidate_revision_id, self.candidate_revision, self.candidate_hash, self.quality_report_hash)
+        project_fields = (self.project_id, self.project_component_id)
+        if self.decision == "excluded":
+            if any(value is not None for value in (*candidate_fields, *project_fields)):
+                raise ValueError("Excluded components cannot bind a candidate or project component")
+        elif any(value is None for value in candidate_fields):
+            raise ValueError("Candidate review must bind its exact candidate and quality report")
+        if self.decision == "approved" and any(value is None for value in project_fields):
+            raise ValueError("Approval must bind an explicit project component")
+        if (self.project_id is None) != (self.project_component_id is None):
+            raise ValueError("Project and project component must be bound together")
+        return self
+
+
+class CandidateReviewDecisionMetadata(StrictDTO):
+    id: str = Field(min_length=1, max_length=32)
+    operation_id: UUID
+    batch_id: str = Field(min_length=1, max_length=32)
+    component_id: str = Field(min_length=1, max_length=80)
+    revision: int = Field(ge=1)
+    decision: Literal["approved", "rejected", "changes_requested", "excluded"]
+    candidate_revision_id: str | None = Field(default=None, min_length=1, max_length=32)
+    candidate_revision: int | None = Field(default=None, ge=1)
+    candidate_hash: str | None = Field(default=None, pattern=_SHA256_PATTERN)
+    quality_report_hash: str | None = Field(default=None, pattern=_SHA256_PATTERN)
+    project_id: str | None = Field(default=None, min_length=1, max_length=64)
+    project_component_id: str | None = Field(default=None, min_length=1, max_length=64)
+    reason: str = Field(min_length=1, max_length=1000)
+    actor_id: str = Field(min_length=1, max_length=64)
+    created_at: datetime
+
+
+class MaterialBuildOperationReceipt(StrictDTO):
+    operation_id: UUID
+    operation_kind: Literal["review_decision", "batch_archive"]
+    batch_id: str = Field(min_length=1, max_length=32)
+    resource_id: str = Field(min_length=1, max_length=32)
+    outcome: Literal["committed"]
+    created_at: datetime
+
+
 class CandidateIssue(StrictDTO):
     code: str = Field(pattern=r"^[a-z][a-z0-9_]{0,79}$")
     sample_id: str | None = Field(default=None, pattern=_SAMPLE_ID_PATTERN)

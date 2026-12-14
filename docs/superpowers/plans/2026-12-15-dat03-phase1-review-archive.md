@@ -45,10 +45,11 @@
 
 ### Task 1: Append-only review and explicit exclusion records
 
-- [ ] Add failing repository/API tests first: an approved decision pins exact current input candidate ID, revision, content SHA and quality report SHA plus project/component mapping; blocked quality cannot approve; stale decision revision conflicts; rejection/changes/exclusion append without modifying candidate/manifest; owner/project/component mismatch is hidden/rejected; missing component decisions prevent archive; no reference content enters decision DTO.
-- [ ] Run tests and verify expected RED against absent DAT-03B operations/schema.
-- [ ] Implement additive DAT-03B decision tables and repository methods. Keep reasons bounded and metadata-only. A new candidate revision after approval makes the old approval ineligible for archive without changing its historical decision.
-- [ ] Run focused tests, SQLite migration parity and Ruff; commit a bounded batch.
+- [x] Add failing repository/API-contract and migration tests first: approval pins exact input candidate revision/hash/quality report/project-component mapping; blocked quality cannot approve; stale revision conflicts; exclusion is explicit without candidate/project binding; cross-owner target is hidden; receipts are metadata-only and POST replay conflicts; review rows reject UPDATE; migration is additive, immutable and metadata-parity clean.
+- [x] Run tests and verify expected RED. Repository regressions failed because `record_review_decision` was absent; the schema regression failed because all four DAT-03B tables were absent at `eval_0034`.
+- [x] Implement additive `eval_0035`, immutable review/build-operation/archive metadata tables, strict review DTOs, owner/project/candidate/report validation, append-only decision receipts and exact-ID GET reconciliation. No review API/UI is wired yet; Task 3 owns that work.
+- [x] Run focused verification: `tests/test_material_candidate_repository.py` plus `tests/test_material_review_archive_migrations.py` **26 passed**; SQLite downgrade/re-upgrade, trigger and SQLAlchemy metadata parity passed; Ruff check and format passed.
+- [ ] Commit and push the review/migration foundation as a bounded change.
 
 ### Task 2: Atomic single-project archive into new draft datasets
 
