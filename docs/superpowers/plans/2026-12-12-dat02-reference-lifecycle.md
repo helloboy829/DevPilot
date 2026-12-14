@@ -376,13 +376,13 @@
 - Modify: `docs/DevPilot_数据集与指标规范.md`, `docs/DevPilot_评测数据构建工作流.md`, `docs/DevPilot_数据库详细设计.md`, `docs/DevPilot_Feature_Implementation_Spec.md`, `docs/DevPilot_Delivery_Status.md`, and README only after implementation evidence exists.
 - Test: full relevant backend suite, `tests/blocking_io`, PostgreSQL integration, frontend full suite, browser regressions, exact-SHA Actions.
 
-- [ ] **Step 1: Add migration/recovery matrix cases.**
+- [x] **Step 1: Add migration/recovery matrix cases.**
 
-  Verify v1 rows/plan/run/report preservation, v2 upgrade, downgrade, re-upgrade, failed migration recovery, and PostgreSQL constraints/indexes. Use an isolated `TEST_POSTGRES_URI`; a skip is recorded as missing evidence, not pass.
+  Verified v1/history preservation and DAT-02 additive upgrade/downgrade/re-upgrade plus failed-migration recovery in SQLite; the GitHub Actions Ubuntu job used its isolated PostgreSQL 17 `TEST_POSTGRES_URI`. `test_dat02_postgresql_migration_parity_and_reversible_upgrade` passed, including metadata parity, immutable triggers, downgrade to `eval_0033`, and re-upgrade. Exact source SHA `5aa58bb9b15c2d6dca22bdc3b2890f95cd628ade`, run `49313308654`; all four backend shards passed. The workflow-owned temporary database is dropped by the fixture.
 
-- [ ] **Step 2: Run Linux/Python 3.12 and local platform gates.**
+- [x] **Step 2: Run Linux/Python 3.12 and local platform gates.**
 
-  Run backend domain tests, full offline pytest, Blocking IO, Ruff/format, frontend check/format/full tests, and browser regressions with exact commands from `AGENTS.md`. Record platform-specific Windows failures separately.
+  Exact-SHA Ubuntu Actions run `49313308654` on `5aa58bb9b15c2d6dca22bdc3b2890f95cd628ade` completed **17/17 checks successfully**, including four Python 3.12 backend pytest shards (**14,115 passed / 34 skipped / 0 failed**), backend domain tests, Blocking IO, Ruff/format, frontend checks/tests, and Chromium E2E. PostgreSQL 17 parity passed in that workflow. Windows-only focused artifact tests still expose the separately documented directory-fsync platform boundary; this is not used to waive Linux acceptance.
 
 - [ ] **Step 3: Update current-state documentation from actual evidence.**
 
