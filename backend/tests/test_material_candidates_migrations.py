@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from _migration_snapshot import DAT02_TABLES, DAT03B_TABLES, snapshot_rows
+from _migration_snapshot import DAT02_TABLES, DAT03B_TABLES, PERFORMANCE_METRIC_TABLES, snapshot_rows
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
@@ -91,7 +91,7 @@ async def test_candidate_migration_is_additive_constrained_and_reversible(tmp_pa
         await schema.upgrade_evaluation_schema(engine)
         names_at_head = await current_tables(engine)
         assert CANDIDATE_TABLES <= names_at_head
-        assert names_at_head - names_before == CANDIDATE_TABLES | DAT02_TABLES | DAT03B_TABLES
+        assert names_at_head - names_before == CANDIDATE_TABLES | DAT02_TABLES | DAT03B_TABLES | PERFORMANCE_METRIC_TABLES
         async with engine.connect() as connection:
             trigger_names = await connection.execute(text("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'tr_material_candidate_register_%'"))
             assert {row[0] for row in trigger_names} == {

@@ -4,7 +4,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from _migration_snapshot import DAT02_TABLES, DAT03B_TABLES, snapshot_rows
+from _migration_snapshot import DAT02_TABLES, DAT03B_TABLES, PERFORMANCE_METRIC_TABLES, snapshot_rows
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
@@ -52,7 +52,7 @@ NEW = {
     t.performance_response_artifacts.name,
     t.performance_evidence_access_grants.name,
 }
-NEW.update(DAT02_TABLES | DAT03B_TABLES)
+NEW.update(DAT02_TABLES | DAT03B_TABLES | PERFORMANCE_METRIC_TABLES)
 OLD = [ComponentRow.__table__, UserRow.__table__, *[table for table in t.metadata.sorted_tables if table.name not in NEW | {"devpilot_alembic_version"}]]
 
 

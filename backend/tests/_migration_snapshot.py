@@ -22,6 +22,8 @@ DAT03B_TABLES = {
     "evaluation_material_component_archives",
 }
 
+PERFORMANCE_METRIC_TABLES = {"evaluation_performance_metric_revisions"}
+
 
 def snapshot_rows(connection, tables):
     names = set(inspect(connection).get_table_names())
