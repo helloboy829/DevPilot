@@ -1,11 +1,22 @@
 import { afterEach, beforeEach, expect, it, rs } from "@rstest/core";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 
 const mocks = rs.hoisted(() => ({
   projects: rs.fn(),
   runs: rs.fn(),
   run: rs.fn(),
   metrics: rs.fn(),
+  metricSnapshots: rs.fn(),
+  saveMetricSnapshot: rs.fn(),
+  admit: rs.fn(),
+  cancel: rs.fn(),
   dispatches: rs.fn(),
   grant: rs.fn(),
   evidence: rs.fn(),
@@ -33,6 +44,10 @@ rs.mock("@/core/evaluation/performance-results-api", () => ({
   listPerformanceRuns: mocks.runs,
   getPerformanceRun: mocks.run,
   getPerformanceMetrics: mocks.metrics,
+  listPerformanceMetricsRevisions: mocks.metricSnapshots,
+  createPerformanceMetricsRevision: mocks.saveMetricSnapshot,
+  admitPerformanceRun: mocks.admit,
+  requestPerformanceRunCancel: mocks.cancel,
   listPerformanceDispatches: mocks.dispatches,
   createPerformanceEvidenceAccess: mocks.grant,
   readPerformanceEvidence: mocks.evidence,
@@ -131,10 +146,38 @@ beforeEach(() => {
     revision: "d".repeat(64),
     metrics: performanceRun.metrics,
   });
+  mocks.metricSnapshots.mockResolvedValue({ revisions: [] });
+  mocks.admit.mockResolvedValue({ ...performanceRun, status: "running" });
+  mocks.cancel.mockResolvedValue({
+    ...performanceRun,
+    status: "cancel_requested",
+  });
+  mocks.saveMetricSnapshot.mockResolvedValue({
+    id: "f".repeat(64),
+    project_id: "project-1",
+    owner_id: "account-1",
+    created_by: "account-1",
+    run_id: "run-1",
+    schema_version: "performance-metrics.v1",
+    applicability: "available",
+    scenario_hash: "a".repeat(64),
+    profile_hash: "b".repeat(64),
+    manifest_hash: "c".repeat(64),
+    window_start_ns: 100,
+    window_end_ns: 1_000_000_100,
+    population_sha256: "d".repeat(64),
+    status_counts: { succeeded: 1, failed: 1, unknown: 1, not_dispatched: 1 },
+    metrics: { ...performanceRun.metrics, attempt_qps: 17 },
+    snapshot_sha256: "f".repeat(64),
+    receipt_sha256: "1".repeat(64),
+    created_at: "2026-11-23T10:00:00Z",
+  });
   mocks.dispatches.mockResolvedValue({
     dispatches: [dispatch],
     offset: 0,
     limit: 100,
+    has_more: true,
+    filters: { phase: null, state: null, sample_id: null },
   });
   mocks.grant.mockResolvedValue({ access_id: "one-time", expires_at_ms: 1 });
   mocks.evidence.mockResolvedValue(new TextEncoder().encode("private"));
@@ -162,6 +205,11 @@ it("explicitly loads performance ledger and exposes unknown requests without ope
   await screen.findByRole("button", { name: /run-1/ });
   fireEvent.click(screen.getByRole("button", { name: /run-1/ }));
   await screen.findByText("Success QPS");
+  expect(
+    screen
+      .getByRole("button", { name: "Save immutable metrics snapshot" })
+      .hasAttribute("disabled"),
+  ).toBe(true);
   expect(mocks.metrics).toHaveBeenCalledWith("project-1", "run-1");
   expect(screen.getByText(/Metrics applicability: available/)).toBeTruthy();
   expect(screen.getAllByText("1 req/s").length).toBe(2);
@@ -178,18 +226,343 @@ it("explicitly loads performance ledger and exposes unknown requests without ope
     ).toBe(value);
   }
 
+  fireEvent.change(screen.getByRole("combobox", { name: "Phase filter" }), {
+    target: { value: "measurement" },
+  });
+  fireEvent.change(screen.getByRole("combobox", { name: "State filter" }), {
+    target: { value: "unknown" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Sample filter" }), {
+    target: { value: "sample-1" },
+  });
   fireEvent.click(screen.getByRole("button", { name: "Load dispatches" }));
   await screen.findByText("sample-1");
+  expect(mocks.dispatches).toHaveBeenLastCalledWith("project-1", "run-1", {
+    offset: 0,
+    limit: 100,
+    phase: "measurement",
+    state: "unknown",
+    sample_id: "sample-1",
+  });
   expect(screen.getAllByText("measurement").length).toBe(2);
   expect(screen.getAllByText("unknown").length).toBe(2);
+  mocks.dispatches.mockResolvedValueOnce({
+    dispatches: [{ ...dispatch, id: "dispatch-2", ordinal: 1 }],
+    offset: 1,
+    limit: 100,
+    has_more: false,
+    next_offset: 2,
+    filters: { phase: "measurement", state: "unknown", sample_id: "sample-1" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Load next page" }));
+  await waitFor(() =>
+    expect(mocks.dispatches).toHaveBeenLastCalledWith("project-1", "run-1", {
+      offset: 1,
+      limit: 100,
+      phase: "measurement",
+      state: "unknown",
+      sample_id: "sample-1",
+    }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Load next page" })).toBeNull(),
+  );
   expect(mocks.grant).not.toHaveBeenCalled();
   expect(mocks.evidence).not.toHaveBeenCalled();
 
-  fireEvent.click(screen.getByRole("button", { name: "Details" }));
+  const dispatchRow = screen
+    .getAllByText("sample-1", { selector: "td" })[0]!
+    .closest("tr");
+  expect(dispatchRow).not.toBeNull();
+  fireEvent.click(
+    within(dispatchRow!).getByRole("button", { name: "Details" }),
+  );
   await screen.findByText("Request SHA-256");
   expect(screen.getByText("e".repeat(64))).toBeTruthy();
   expect(mocks.grant).not.toHaveBeenCalled();
   expect(mocks.evidence).not.toHaveBeenCalled();
+});
+
+it("requires explicit confirmation before authorizing a frozen run", async () => {
+  const createdRun = { ...performanceRun, status: "created" };
+  mocks.runs.mockResolvedValue({
+    items: [createdRun],
+    total: 1,
+    next_cursor: null,
+  });
+  mocks.run
+    .mockResolvedValueOnce(createdRun)
+    .mockResolvedValueOnce({ ...createdRun, status: "running" });
+  render(<PerformanceResultsWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "Load projects" }));
+  await screen.findByRole("option", { name: "Project One" });
+  fireEvent.change(screen.getByRole("combobox", { name: "Project" }), {
+    target: { value: "project-1" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load performance runs" }),
+  );
+  await screen.findByRole("button", { name: /run-1/ });
+  fireEvent.click(screen.getByRole("button", { name: /run-1/ }));
+  await screen.findByText("Success QPS");
+  const authorize = screen.getByRole("button", { name: "Authorize run" });
+  expect(authorize).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByLabelText("I confirm this exact run"));
+  expect(authorize).toHaveProperty("disabled", false);
+  fireEvent.click(authorize);
+  await waitFor(() =>
+    expect(mocks.admit).toHaveBeenCalledWith("project-1", "run-1"),
+  );
+  expect(mocks.run).toHaveBeenCalledTimes(2);
+});
+
+it("reconciles an uncertain admission with GET instead of retrying the write", async () => {
+  const createdRun = { ...performanceRun, status: "created" };
+  const runningRun = { ...createdRun, status: "running" };
+  mocks.runs.mockResolvedValue({
+    items: [createdRun],
+    total: 1,
+    next_cursor: null,
+  });
+  mocks.run.mockResolvedValueOnce(createdRun).mockResolvedValueOnce(runningRun);
+  mocks.admit.mockRejectedValueOnce(new Error("Admission response was lost"));
+  render(<PerformanceResultsWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "Load projects" }));
+  await screen.findByRole("option", { name: "Project One" });
+  fireEvent.change(screen.getByRole("combobox", { name: "Project" }), {
+    target: { value: "project-1" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load performance runs" }),
+  );
+  await screen.findByRole("button", { name: /run-1/ });
+  fireEvent.click(screen.getByRole("button", { name: /run-1/ }));
+  await screen.findByText("Success QPS");
+  fireEvent.click(screen.getByLabelText("I confirm this exact run"));
+  fireEvent.click(screen.getByRole("button", { name: "Authorize run" }));
+  await screen.findByRole("alert");
+  expect(mocks.admit).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "Authorize run" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Reconcile run status" }));
+  await waitFor(() => expect(screen.getByText(/run-1 · running/)).toBeTruthy());
+  expect(mocks.admit).toHaveBeenCalledTimes(1);
+  expect(mocks.run).toHaveBeenCalledTimes(2);
+});
+
+it("keeps admission fenced when the post-write refresh fails", async () => {
+  const createdRun = { ...performanceRun, status: "created" };
+  const runningRun = { ...createdRun, status: "running" };
+  mocks.runs.mockResolvedValue({
+    items: [createdRun],
+    total: 1,
+    next_cursor: null,
+  });
+  mocks.run
+    .mockResolvedValueOnce(createdRun)
+    .mockRejectedValueOnce(new Error("Refresh failed"))
+    .mockResolvedValueOnce(runningRun);
+  mocks.admit.mockResolvedValue(runningRun);
+  render(<PerformanceResultsWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "Load projects" }));
+  await screen.findByRole("option", { name: "Project One" });
+  fireEvent.change(screen.getByRole("combobox", { name: "Project" }), {
+    target: { value: "project-1" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load performance runs" }),
+  );
+  await screen.findByRole("button", { name: /run-1/ });
+  fireEvent.click(screen.getByRole("button", { name: /run-1/ }));
+  await screen.findByText("Success QPS");
+  fireEvent.click(screen.getByLabelText("I confirm this exact run"));
+  fireEvent.click(screen.getByRole("button", { name: "Authorize run" }));
+  await screen.findByRole("alert");
+  expect(mocks.admit).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Reconcile run status" }));
+  await waitFor(() => expect(screen.getByText(/run-1 · running/)).toBeTruthy());
+  expect(mocks.admit).toHaveBeenCalledTimes(1);
+  expect(mocks.run).toHaveBeenCalledTimes(3);
+});
+
+it("requires explicit confirmation before requesting cancellation", async () => {
+  const runningRun = { ...performanceRun, status: "running" };
+  const cancelledRun = { ...runningRun, status: "cancel_requested" };
+  mocks.runs.mockResolvedValue({
+    items: [runningRun],
+    total: 1,
+    next_cursor: null,
+  });
+  mocks.run
+    .mockResolvedValueOnce(runningRun)
+    .mockResolvedValueOnce(cancelledRun);
+  mocks.cancel.mockResolvedValue(cancelledRun);
+  render(<PerformanceResultsWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "Load projects" }));
+  await screen.findByRole("option", { name: "Project One" });
+  fireEvent.change(screen.getByRole("combobox", { name: "Project" }), {
+    target: { value: "project-1" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load performance runs" }),
+  );
+  await screen.findByRole("button", { name: /run-1/ });
+  fireEvent.click(screen.getByRole("button", { name: /run-1/ }));
+  await screen.findByText("Success QPS");
+  const cancel = screen.getByRole("button", { name: "Request cancellation" });
+  expect(cancel).toHaveProperty("disabled", true);
+  expect(mocks.cancel).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText("I confirm this exact run"));
+  fireEvent.click(cancel);
+  await waitFor(() =>
+    expect(mocks.cancel).toHaveBeenCalledWith("project-1", "run-1"),
+  );
+  await waitFor(() =>
+    expect(screen.getByText(/run-1 · cancel_requested/)).toBeTruthy(),
+  );
+  expect(mocks.run).toHaveBeenCalledTimes(2);
+});
+
+it("reconciles an uncertain cancellation with GET instead of retrying the write", async () => {
+  const runningRun = { ...performanceRun, status: "running" };
+  const cancelledRun = { ...runningRun, status: "cancel_requested" };
+  mocks.dispatches.mockResolvedValue({
+    dispatches: [
+      {
+        ...dispatch,
+        state: "succeeded",
+        response_sha256: "e".repeat(64),
+        response_capture_status: "complete",
+      },
+    ],
+    offset: 0,
+    limit: 100,
+    has_more: false,
+    next_offset: 1,
+    filters: { phase: null, state: null, sample_id: null },
+  });
+  mocks.runs.mockResolvedValue({
+    items: [runningRun],
+    total: 1,
+    next_cursor: null,
+  });
+  mocks.run
+    .mockResolvedValueOnce(runningRun)
+    .mockResolvedValueOnce(cancelledRun);
+  mocks.cancel.mockRejectedValueOnce(
+    new Error("Cancellation response was lost"),
+  );
+  render(<PerformanceResultsWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "Load projects" }));
+  await screen.findByRole("option", { name: "Project One" });
+  fireEvent.change(screen.getByRole("combobox", { name: "Project" }), {
+    target: { value: "project-1" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load performance runs" }),
+  );
+  await screen.findByRole("button", { name: /run-1/ });
+  fireEvent.click(screen.getByRole("button", { name: /run-1/ }));
+  await screen.findByText("Success QPS");
+  fireEvent.click(screen.getByRole("button", { name: "Load dispatches" }));
+  const details = await screen.findByRole("button", { name: "Details" });
+  fireEvent.click(details);
+  await screen.findByText("Authorize and view captured response");
+  fireEvent.click(screen.getByLabelText("I confirm this exact run"));
+  fireEvent.click(screen.getByRole("button", { name: "Request cancellation" }));
+  await screen.findByRole("alert");
+  expect(mocks.cancel).toHaveBeenCalledTimes(1);
+  expect(
+    screen.getByRole("button", { name: "Request cancellation" }),
+  ).toHaveProperty("disabled", true);
+  expect(
+    screen.getByRole("button", {
+      name: "Authorize and view captured response",
+    }),
+  ).toHaveProperty("disabled", true);
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "Authorize and view captured response",
+    }),
+  );
+  expect(mocks.grant).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Reconcile run status" }));
+  await waitFor(() =>
+    expect(screen.getByText(/run-1 · cancel_requested/)).toBeTruthy(),
+  );
+  expect(mocks.cancel).toHaveBeenCalledTimes(1);
+  expect(mocks.run).toHaveBeenCalledTimes(2);
+});
+
+it("reads and saves immutable metric snapshots only after explicit actions", async () => {
+  const completedRun = { ...performanceRun, status: "completed" };
+  mocks.runs.mockResolvedValue({
+    items: [completedRun],
+    total: 1,
+    next_cursor: null,
+  });
+  mocks.run.mockResolvedValue(completedRun);
+
+  render(<PerformanceResultsWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "Load projects" }));
+  await screen.findByRole("option", { name: "Project One" });
+  fireEvent.change(screen.getByRole("combobox", { name: "Project" }), {
+    target: { value: "project-1" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load performance runs" }),
+  );
+  await screen.findByRole("button", { name: /run-1/ });
+  fireEvent.click(screen.getByRole("button", { name: /run-1/ }));
+  await screen.findByText("Success QPS");
+  expect(mocks.metricSnapshots).not.toHaveBeenCalled();
+  expect(mocks.saveMetricSnapshot).not.toHaveBeenCalled();
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load saved metric snapshots" }),
+  );
+  await screen.findByText("No saved metric snapshots.");
+  expect(mocks.metricSnapshots).toHaveBeenCalledWith("project-1", "run-1");
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Save immutable metrics snapshot" }),
+  );
+  await screen.findByText("f".repeat(64));
+  expect(mocks.saveMetricSnapshot).toHaveBeenCalledWith("project-1", "run-1");
+  expect(screen.getByText("account-1")).toBeTruthy();
+  fireEvent.click(screen.getByText(/Snapshot .*available/));
+  expect(screen.getByText(/Snapshot .*available/)).toBeTruthy();
+  expect(screen.getByText("17 req/s")).toBeTruthy();
+  expect(screen.getByText("a".repeat(64))).toBeTruthy();
+  expect(screen.getAllByText("d".repeat(64)).length).toBeGreaterThan(0);
+  expect(screen.getByText("nearest_rank.v1")).toBeTruthy();
+  expect(screen.getAllByText("insufficient_samples").length).toBeGreaterThan(0);
+
+  const savedSnapshot = await mocks.saveMetricSnapshot.mock.results[0]?.value;
+  if (!savedSnapshot) throw new Error("Snapshot save mock was not invoked");
+  mocks.metricSnapshots.mockResolvedValue({
+    revisions: [
+      {
+        ...savedSnapshot,
+        id: "e".repeat(64),
+        applicability: "synthetic_only",
+        metrics: null,
+        snapshot_sha256: "e".repeat(64),
+      },
+    ],
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load saved metric snapshots" }),
+  );
+  await screen.findByText(/Snapshot e+ · synthetic_only/);
+  fireEvent.click(screen.getByText(/Snapshot e+ · synthetic_only/));
+  expect(
+    screen.getByText("Metrics were not measured for this snapshot."),
+  ).toBeTruthy();
+  expect(screen.queryByText("17 req/s")).toBeNull();
+  expect(screen.queryByText("PASS", { exact: true })).toBeNull();
 });
 
 it("clears the response loading state when closing details during evidence access", async () => {

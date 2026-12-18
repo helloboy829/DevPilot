@@ -99,6 +99,23 @@ export function createPerformanceRun(
   );
 }
 
+export function admitPerformanceRun(projectId: string, runId: string) {
+  return evaluationApi<PerformanceRun>(
+    `${base(projectId)}/performance-runs/${encodeURIComponent(runId)}/admit`,
+    { confirmed: true },
+    "POST",
+    262144,
+  );
+}
+
+export function requestPerformanceRunCancel(projectId: string, runId: string) {
+  return evaluationApi<PerformanceRun>(
+    `${base(projectId)}/performance-runs/${encodeURIComponent(runId)}/cancel`,
+    { confirmed: true },
+    "POST",
+    262144,
+  );
+}
 export type PerformanceRun = {
   id: string;
   project_id: string;
@@ -155,6 +172,51 @@ export type PerformanceMetricsEnvelope = {
   metrics: PerformanceMetrics | null;
 };
 
+export type PerformanceMetricsRevision = {
+  id: string;
+  project_id: string;
+  owner_id: string;
+  created_by: string;
+  run_id: string;
+  schema_version: "performance-metrics.v1";
+  applicability: "available" | "not_measured" | "synthetic_only";
+  scenario_hash: string;
+  profile_hash: string;
+  manifest_hash: string;
+  window_start_ns: number | null;
+  window_end_ns: number | null;
+  population_sha256: string;
+  status_counts: Record<string, number>;
+  metrics: PerformanceMetrics | null;
+  snapshot_sha256: string;
+  receipt_sha256: string;
+  created_at: string;
+};
+
+export function listPerformanceMetricsRevisions(
+  projectId: string,
+  runId: string,
+) {
+  return evaluationApi<{ revisions: PerformanceMetricsRevision[] }>(
+    `${base(projectId)}/performance-runs/${encodeURIComponent(runId)}/metrics/revisions`,
+    undefined,
+    "GET",
+    524288,
+  );
+}
+
+export function createPerformanceMetricsRevision(
+  projectId: string,
+  runId: string,
+) {
+  return evaluationApi<PerformanceMetricsRevision>(
+    `${base(projectId)}/performance-runs/${encodeURIComponent(runId)}/metrics/revisions`,
+    { confirmed: true },
+    "POST",
+    524288,
+  );
+}
+
 export function getPerformanceMetrics(projectId: string, runId: string) {
   return evaluationApi<PerformanceMetricsEnvelope>(
     `${base(projectId)}/performance-runs/${encodeURIComponent(runId)}/metrics`,
@@ -202,6 +264,13 @@ export type PerformanceDispatchPage = {
   dispatches: PerformanceDispatch[];
   offset: number;
   limit: number;
+  has_more: boolean;
+  next_offset: number;
+  filters: {
+    phase: string | null;
+    state: string | null;
+    sample_id: string | null;
+  };
 };
 
 export function listPerformanceRuns(
@@ -229,12 +298,21 @@ export const getPerformanceRun = (projectId: string, runId: string) =>
 export function listPerformanceDispatches(
   projectId: string,
   runId: string,
-  options: { offset?: number; limit?: number } = {},
+  options: {
+    offset?: number;
+    limit?: number;
+    phase?: string;
+    state?: string;
+    sample_id?: string;
+  } = {},
 ) {
   const query = new URLSearchParams({
     offset: String(options.offset ?? 0),
     limit: String(options.limit ?? 100),
   });
+  if (options.phase) query.set("phase", options.phase);
+  if (options.state) query.set("state", options.state);
+  if (options.sample_id) query.set("sample_id", options.sample_id);
   return evaluationApi<PerformanceDispatchPage>(
     `${base(projectId)}/performance-runs/${encodeURIComponent(runId)}/dispatches?${query}`,
     undefined,

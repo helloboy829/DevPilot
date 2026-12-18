@@ -117,7 +117,18 @@ async def test_run_api_creates_ledger_only_and_exposes_bounded_dispatch_reads(ap
     dispatches = await client.get(run_path + "/dispatches?offset=0&limit=2")
     assert dispatches.status_code == 200
     assert len(dispatches.json()["dispatches"]) == 2
+    assert dispatches.json()["has_more"] is True
+    assert dispatches.json()["next_offset"] == 2
     assert all(row["state"] == "pending" and row["send_started_ns"] is None for row in dispatches.json()["dispatches"])
+    measurement_sample = next(row["sample_id"] for row in dispatches.json()["dispatches"] if row["phase"] == "measurement")
+    filtered = await client.get(run_path + "/dispatches?phase=measurement&state=pending&sample_id=" + measurement_sample + "&limit=1")
+    assert filtered.status_code == 200
+    assert filtered.json()["filters"] == {"phase": "measurement", "state": "pending", "sample_id": measurement_sample}
+    assert len(filtered.json()["dispatches"]) == 1
+    assert filtered.json()["dispatches"][0]["phase"] == "measurement"
+    assert filtered.json()["dispatches"][0]["state"] == "pending"
+    assert (await client.get(run_path + "/dispatches?phase=invalid")).status_code == 422
+    assert (await client.get(run_path + "/dispatches?sample_id=" + "x" * 81)).status_code == 422
     assert (await client.get(run_path + "/dispatches?offset=11000&limit=2")).status_code == 422
     assert (await client.get(run_path + "/dispatches?offset=0&limit=201")).status_code == 422
 
@@ -265,3 +276,29 @@ async def test_metrics_endpoint_is_versioned_and_reports_unmeasured_state(api, m
         "revision": None,
         "metrics": None,
     }
+    revisions_path = base + "/performance-runs/" + created.json()["id"] + "/metrics/revisions"
+    assert (await client.post(revisions_path, json={"confirmed": False})).status_code == 422
+    assert (await client.post(revisions_path, json={"confirmed": True})).status_code == 409
+    assert (await client.get(revisions_path)).json() == {"revisions": []}
+    runs = PerformanceRunRepository(app.state.evaluation_repo.sf)
+    run_id = created.json()["id"]
+    owner = str(UUID(int=1))
+    project_id = base.rsplit("/", 1)[1]
+    await runs.admit_run(owner, project_id, run_id, confirmed=True)
+    tickets = [await runs.acknowledge_dispatch(owner, project_id, run_id, ordinal, send_started_ns=100 + ordinal) for ordinal in range(3)]
+    await runs.close_measurement_window(owner, project_id, run_id, window_end_ns=103)
+    for ordinal, ticket in enumerate(tickets):
+        await runs.record_observation(owner, project_id, ticket, state="succeeded", finished_ns=200 + ordinal, elapsed_ms=0.1)
+    saved = await client.post(revisions_path, json={"confirmed": True})
+    assert saved.status_code == 200, saved.text
+    assert "no-store" in saved.headers["cache-control"]
+    revision = saved.json()
+    assert revision["status_counts"]["succeeded"] == 3
+    assert revision["created_by"] == owner
+    assert (await client.post(revisions_path, json={"confirmed": True})).json() == revision
+    assert (await client.get(revisions_path)).json() == {"revisions": [revision]}
+    revision_path = revisions_path + "/" + revision["id"]
+    assert (await client.get(revision_path)).json() == revision
+    app.state.actor = 2
+    assert (await client.get(revisions_path)).status_code == 404
+    assert (await client.get(revision_path)).status_code == 404

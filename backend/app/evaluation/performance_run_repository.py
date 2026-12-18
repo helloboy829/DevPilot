@@ -16,11 +16,11 @@ from datetime import datetime
 from uuid import uuid4
 
 from devpilot.qa_json_binding import QAJSONBinding
-from sqlalchemy import case, func, insert, or_, select, update
+from sqlalchemy import case, func, insert, null, or_, select, update
 
 from app.evaluation import tables as t
 from app.evaluation.datasets import QASample, dataset_hash
-from app.evaluation.performance_metrics import summarize_performance_dispatches
+from app.evaluation.performance_metrics import build_metrics_envelope, summarize_performance_dispatches
 from app.evaluation.performance_scenario_repository import PerformanceScenarioRepository
 from app.evaluation.performance_scenarios import PerformanceProfile, build_case_manifest
 from app.evaluation.plan_repository import PlanRepository
@@ -1154,6 +1154,193 @@ class PerformanceRunRepository(EvaluationRepository):
             await self._interrupt(session, run, owner, at_ns, reason)
         return True
 
+    @staticmethod
+    def _metric_revision_document(row):
+        document = {
+            key: row[key]
+            for key in (
+                "id",
+                "project_id",
+                "owner_id",
+                "schema_version",
+                "applicability",
+                "run_id",
+                "scenario_hash",
+                "profile_hash",
+                "manifest_hash",
+                "window_start_ns",
+                "window_end_ns",
+                "population_sha256",
+                "status_counts",
+                "metrics",
+                "snapshot_sha256",
+                "receipt_sha256",
+                "created_at",
+                "created_by",
+            )
+        }
+        snapshot = {
+            key: document[key]
+            for key in ("project_id", "owner_id", "schema_version", "applicability", "run_id", "scenario_hash", "profile_hash", "manifest_hash", "window_start_ns", "window_end_ns", "population_sha256", "status_counts", "metrics")
+        }
+        canonical = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+        snapshot_hash = hashlib.sha256(canonical).hexdigest()
+        receipt_hash = hashlib.sha256(json.dumps({"id": document["id"], "snapshot_sha256": snapshot_hash}, sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest()
+        if document["id"] != snapshot_hash or document["snapshot_sha256"] != snapshot_hash or document["receipt_sha256"] != receipt_hash:
+            raise Conflict
+        return document
+
+    async def create_metrics_revision(self, owner, project_id, run_id, *, actor, confirmed, revision_id=None):
+        if confirmed is not True or (revision_id is not None and (type(revision_id) is not str or len(revision_id) != 64 or any(char not in "0123456789abcdef" for char in revision_id))):
+            raise Conflict
+        async with self.sf.begin() as session:
+            run = await self._run(session, owner, project_id, run_id, lock=True)
+            if run["status"] not in {"completed", "interrupted", "failed"}:
+                raise Conflict
+            rows = (
+                (
+                    await session.execute(
+                        select(
+                            t.performance_dispatches.c.ordinal,
+                            t.performance_dispatches.c.phase,
+                            t.performance_dispatches.c.state,
+                            t.performance_dispatches.c.send_started_ns,
+                            t.performance_dispatches.c.finished_ns,
+                            t.performance_dispatches.c.elapsed_ms,
+                            t.performance_dispatches.c.output_tokens,
+                            t.performance_dispatches.c.token_source,
+                        )
+                        .where(t.performance_dispatches.c.project_id == project_id, t.performance_dispatches.c.run_id == run_id)
+                        .order_by(t.performance_dispatches.c.ordinal)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            if len(rows) != run["population_count"] or any(row["state"] in {"pending", "dispatched"} for row in rows):
+                raise Conflict
+            counts = Counter({state: 0 for state in _RUN_STATES})
+            counts.update(row["state"] for row in rows)
+            if sum(counts.values()) != run["population_count"]:
+                raise Conflict
+            run_view = {**run, "metrics": None}
+            metrics = None
+            if run["execution_mode"] == "target" and run["window_start_ns"] is not None and run["window_end_ns"] is not None:
+                metrics = summarize_performance_dispatches([dict(row) for row in rows], window_start_ns=run["window_start_ns"], window_end_ns=run["window_end_ns"])
+                run_view["metrics"] = metrics
+            envelope = build_metrics_envelope(run_view)
+            population_value = (
+                metrics["population_sha256"]
+                if metrics is not None
+                else hashlib.sha256(
+                    json.dumps(
+                        [
+                            {
+                                key: row[key]
+                                for key in (
+                                    "ordinal",
+                                    "phase",
+                                    "state",
+                                    "send_started_ns",
+                                    "finished_ns",
+                                    "elapsed_ms",
+                                    "output_tokens",
+                                    "token_source",
+                                )
+                            }
+                            for row in rows
+                        ],
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        ensure_ascii=True,
+                    ).encode("ascii")
+                ).hexdigest()
+            )
+            snapshot = {
+                "project_id": project_id,
+                "owner_id": owner,
+                "schema_version": envelope["schema_version"],
+                "applicability": envelope["applicability"],
+                "run_id": run_id,
+                "scenario_hash": run["scenario_hash"],
+                "profile_hash": run["profile_hash"],
+                "manifest_hash": run["manifest_hash"],
+                "window_start_ns": run["window_start_ns"],
+                "window_end_ns": run["window_end_ns"],
+                "population_sha256": population_value,
+                "status_counts": {state: counts[state] for state in _RUN_STATES},
+                "metrics": envelope["metrics"],
+            }
+            encoded = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+            snapshot_hash = hashlib.sha256(encoded).hexdigest()
+            if revision_id is not None and revision_id != snapshot_hash:
+                raise Conflict
+            receipt_hash = hashlib.sha256(json.dumps({"id": snapshot_hash, "snapshot_sha256": snapshot_hash}, sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest()
+            existing = (await session.execute(select(t.performance_metric_revisions).where(t.performance_metric_revisions.c.id == snapshot_hash))).mappings().first()
+            if existing is not None:
+                return self._metric_revision_document(dict(existing))
+            created_at = now()
+            row = {
+                **snapshot,
+                "id": snapshot_hash,
+                "project_id": project_id,
+                "owner_id": owner,
+                "created_by": actor,
+                "snapshot_sha256": snapshot_hash,
+                "receipt_sha256": receipt_hash,
+                "created_at": created_at,
+            }
+            insert_row = {**row, "metrics": row["metrics"] if row["metrics"] is not None else null()}
+            await session.execute(insert(t.performance_metric_revisions).values(**insert_row))
+            await self._append_audit(
+                session,
+                project_id,
+                run_id,
+                actor,
+                "metrics_revision_created",
+                {"revision_id": snapshot_hash, "snapshot_sha256": snapshot_hash},
+            )
+            return self._metric_revision_document(row)
+
+    async def list_metrics_revisions(self, owner, project_id, run_id):
+        async with self.sf() as session:
+            await self._run(session, owner, project_id, run_id)
+            rows = (
+                (
+                    await session.execute(
+                        select(t.performance_metric_revisions)
+                        .where(t.performance_metric_revisions.c.project_id == project_id, t.performance_metric_revisions.c.run_id == run_id, t.performance_metric_revisions.c.owner_id == owner)
+                        .order_by(t.performance_metric_revisions.c.created_at, t.performance_metric_revisions.c.id)
+                        .limit(100)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            return [self._metric_revision_document(dict(row)) for row in rows]
+
+    async def get_metrics_revision(self, owner, project_id, run_id, revision_id):
+        if type(revision_id) is not str or len(revision_id) != 64 or any(char not in "0123456789abcdef" for char in revision_id):
+            raise NotFound
+        async with self.sf() as session:
+            row = (
+                (
+                    await session.execute(
+                        select(t.performance_metric_revisions).where(
+                            t.performance_metric_revisions.c.project_id == project_id,
+                            t.performance_metric_revisions.c.run_id == run_id,
+                            t.performance_metric_revisions.c.owner_id == owner,
+                            t.performance_metric_revisions.c.id == revision_id,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                raise NotFound
+            return self._metric_revision_document(dict(row))
+
     async def get_run(self, owner, project_id, run_id):
         async with self.sf() as session:
             run = await self._run(session, owner, project_id, run_id)
@@ -1226,19 +1413,39 @@ class PerformanceRunRepository(EvaluationRepository):
             next_cursor = self._encode_run_cursor(items[-1]["created_at"], items[-1]["id"]) if has_more and items else None
             return {"items": items, "total": total, "next_cursor": next_cursor}
 
-    async def list_dispatches(self, owner, project_id, run_id, *, offset=0, limit=100):
+    async def list_dispatch_page(self, owner, project_id, run_id, *, offset=0, limit=100, phase=None, state=None, sample_id=None):
         if type(offset) is not int or not 0 <= offset < self._MAX_RUN_POPULATION:
             raise ValueError("Invalid performance dispatch page")
         _bounded_int(limit, minimum=1, maximum=200)
+        if phase not in (None, "warmup", "measurement"):
+            raise ValueError("Invalid performance dispatch phase")
+        if state not in (None, "pending", "dispatched", "succeeded", "failed", "timeout", "unknown", "not_dispatched"):
+            raise ValueError("Invalid performance dispatch state")
+        if sample_id is not None and (not sample_id.strip() or len(sample_id) > 80):
+            raise ValueError("Invalid performance dispatch sample filter")
         async with self.sf() as session:
             run = await self._run(session, owner, project_id, run_id)
-            rows = await session.execute(
-                select(t.performance_dispatches).where(t.performance_dispatches.c.project_id == project_id, t.performance_dispatches.c.run_id == run_id).order_by(t.performance_dispatches.c.ordinal).offset(offset).limit(limit)
-            )
-            result = [dict(row) for row in rows.mappings()]
-            if offset == 0 and len(result) < min(limit, run["population_count"]):
+            filters = [t.performance_dispatches.c.project_id == project_id, t.performance_dispatches.c.run_id == run_id]
+            if phase is not None:
+                filters.append(t.performance_dispatches.c.phase == phase)
+            if state is not None:
+                filters.append(t.performance_dispatches.c.state == state)
+            if sample_id is not None:
+                escaped_sample_id = sample_id.strip().replace("!", "!!").replace("%", "!%").replace("_", "!_")
+                filters.append(t.performance_dispatches.c.case_id.ilike(f"%{escaped_sample_id}%", escape="!"))
+            rows = await session.execute(select(t.performance_dispatches).where(*filters).order_by(t.performance_dispatches.c.ordinal).offset(offset).limit(limit + 1))
+            fetched = [dict(row) for row in rows.mappings()]
+            has_more = len(fetched) > limit
+            result = fetched[:limit]
+            for dispatch in result:
+                dispatch["sample_id"] = dispatch.pop("case_id")
+            if offset == 0 and phase is None and state is None and sample_id is None and len(result) < min(limit, run["population_count"]):
                 raise Conflict
-            return result
+            return {"dispatches": result, "has_more": has_more, "next_offset": offset + len(result)}
+
+    async def list_dispatches(self, owner, project_id, run_id, **options):
+        page = await self.list_dispatch_page(owner, project_id, run_id, **options)
+        return page["dispatches"]
 
     async def run_audit(self, owner, project_id, run_id):
         async with self.sf() as session:
