@@ -39,6 +39,7 @@ async def test_performance_run_ledger_migration_is_reversible_and_matches_metada
             "evaluation_performance_dispatches",
             "evaluation_performance_response_artifacts",
             "evaluation_performance_run_audit",
+            "evaluation_performance_metric_revisions",
             "evaluation_performance_evidence_access_grants",
         }
         assert expected <= names
@@ -97,7 +98,7 @@ async def test_performance_run_ledger_postgresql_migration_is_reversible_and_mat
                 )
             )
             assert differences == []
-            assert (await connection.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0035"
+            assert (await connection.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0036"
 
         config = Config()
         config.set_main_option("script_location", str(Path(schema.__file__).parent / "migrations"))
@@ -110,7 +111,7 @@ async def test_performance_run_ledger_postgresql_migration_is_reversible_and_mat
 
         await schema.upgrade_evaluation_schema(engine)
         async with engine.connect() as connection:
-            assert (await connection.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0035"
+            assert (await connection.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0036"
     finally:
         await engine.dispose()
         await asyncio.to_thread(drop)

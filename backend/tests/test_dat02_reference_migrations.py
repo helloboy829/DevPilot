@@ -183,7 +183,7 @@ async def test_dat02_migration_is_additive_and_reversible(engine):
     names_before = await table_names(engine)
 
     async with engine.connect() as connection:
-        assert (await connection.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0035"
+        assert (await connection.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0036"
     assert DAT02_TABLES <= names_before
     assert LEGACY_TABLES <= names_before
 

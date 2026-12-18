@@ -61,6 +61,7 @@ REVISIONS = (
     "eval_0033",
     "eval_0034",
     "eval_0035",
+    "eval_0036",
 )
 ADDITIONS = (
     {"evaluation_review_tasks", "evaluation_review_task_assignments", "evaluation_review_task_decisions", "evaluation_review_task_resolutions", "evaluation_review_task_audit"},
@@ -105,6 +106,7 @@ ADDITIONS = (
         "evaluation_material_batch_archives",
         "evaluation_material_component_archives",
     },
+    {"evaluation_performance_metric_revisions"},
 )
 PASSWORD = "SYNTHETIC_RECOVERY_PASSWORD_ONLY"
 
