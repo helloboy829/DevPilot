@@ -2,7 +2,7 @@
 >
 > **Next gates:** Select the next bounded slice from the owner contracts, close stale status/roadmap entries, and verify each change on its exact source SHA. Keep PostgreSQL integration, complete backend CI denominator and no-resend safety explicit; deployment and user acceptance remain separate and unverified.
 
-> **PERF-03 本地候选续进展（2026-12-18，未提交）**：结果工作区增加显式 admission/cancel 与未知写入的同 run GET-only 对账；对账期间全局拒绝其他 API 动作（包括证据 grant）；metrics snapshot 对无适用指标的完整终态 population 绑定 latency/token 观测哈希。性能 repository/router/migration/recovery 组合串行复验 **50 passed / 1 PostgreSQL-only skip**，前端全量 **1,532 passed**，Ruff 与前端 check/format 通过。完整 Windows 后端离线 pytest **13,736 passed / 201 failed / 40 errors / 175 skipped / 11 deselected**，不通过；Blocking IO **68 passed / 4 failed**。PostgreSQL 专项因缺少 `TEST_POSTGRES_URI`/psycopg 未执行，Linux exact-SHA CI 未建立。矩阵阶梯与 repeat 聚合仍须依合同先定义冻结 run/matrix 身份，不得从任意历史 run 临时拼组；真实目标调用、部署和用户验收未完成。
+> **PERF-03 本地候选续进展（2026-12-18，已提交并推送 `b1f5773`，未合并）**：结果工作区增加显式 admission/cancel 与未知写入的同 run GET-only 对账；对账期间全局拒绝其他 API 动作（包括证据 grant）；metrics snapshot 对无适用指标的完整终态 population 绑定 latency/token 观测哈希。性能 repository/router/migration/recovery 组合串行复验 **50 passed / 1 PostgreSQL-only skip**，前端全量 **1,532 passed**，Ruff 与前端 check/format 通过。完整 Windows 后端离线 pytest **13,736 passed / 201 failed / 40 errors / 175 skipped / 11 deselected**，不通过；Blocking IO **68 passed / 4 failed**。PostgreSQL 专项因缺少 `TEST_POSTGRES_URI`/psycopg 未执行，Linux exact-SHA CI 未建立。矩阵阶梯与 repeat 聚合仍须依合同先定义冻结 run/matrix 身份，不得从任意历史 run 临时拼组；真实目标调用、部署和用户验收未完成。PR 创建受 GitHub CLI 401 凭据错误阻断。
 
 # DevPilot 实现进度与下一步
 
