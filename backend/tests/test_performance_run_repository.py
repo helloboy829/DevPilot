@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 import threading
 import time
 from base64 import b64encode
@@ -86,6 +87,42 @@ async def test_create_run_freezes_scenario_population_and_is_owner_scoped(prepar
     assert [row["phase"] for row in dispatches] == ["warmup", "measurement", "measurement", "measurement", "measurement", "measurement"]
     with pytest.raises(NotFound):
         await runs.get_run("another-owner", project_id, run["id"])
+
+
+@pytest.mark.asyncio
+async def test_list_dispatches_filters_before_paging(prepared):
+    repo, project_id, scenario = await make_scenario(prepared)
+    runs = PerformanceRunRepository(repo.sf)
+    run = await runs.create_run("owner", project_id, scenario["id"], scenario["definition_hash"], confirmed=True)
+
+    first = await runs.list_dispatches("owner", project_id, run["id"], phase="measurement", state="pending", sample_id="a", limit=1)
+    second = await runs.list_dispatches("owner", project_id, run["id"], phase="measurement", state="pending", sample_id="a", offset=1, limit=1)
+
+    assert len(first) == len(second) == 1
+    assert first[0]["ordinal"] < second[0]["ordinal"]
+    assert all(row["phase"] == "measurement" and row["state"] == "pending" and "a" in row["sample_id"] for row in first + second)
+    with pytest.raises(ValueError):
+        await runs.list_dispatches("owner", project_id, run["id"], phase="invalid")
+
+
+@pytest.mark.asyncio
+async def test_list_dispatch_page_reports_filtered_has_more(prepared):
+    repo, project_id, scenario = await make_scenario(prepared)
+    runs = PerformanceRunRepository(repo.sf)
+    run = await runs.create_run("owner", project_id, scenario["id"], scenario["definition_hash"], confirmed=True)
+
+    first = await runs.list_dispatch_page("owner", project_id, run["id"], phase="measurement", state="pending", sample_id="a", limit=1)
+    last = await runs.list_dispatch_page("owner", project_id, run["id"], phase="measurement", state="pending", sample_id="a", offset=2, limit=1)
+
+    assert len(first["dispatches"]) == 1
+    assert first["has_more"] is True
+    assert first["next_offset"] == 1
+    assert len(last["dispatches"]) == 1
+    assert last["has_more"] is False
+    assert last["next_offset"] == 3
+    literal_wildcard = await runs.list_dispatch_page("owner", project_id, run["id"], sample_id="%", limit=1)
+    assert literal_wildcard["dispatches"] == []
+    assert literal_wildcard["has_more"] is False
 
 
 @pytest.mark.asyncio
@@ -267,6 +304,119 @@ async def test_completed_run_reconciles_all_terminal_observations(prepared):
     async with repo.sf() as session:
         events = (await session.execute(select(t.performance_run_audit.c.action).where(t.performance_run_audit.c.run_id == run["id"]).order_by(t.performance_run_audit.c.sequence))).scalars().all()
     assert events.count("run_finished") == 1
+
+
+@pytest.mark.asyncio
+async def test_metrics_revision_is_explicit_immutable_and_bound_to_terminal_run(prepared):
+    repo, project_id, scenario = await make_scenario(prepared)
+    runs = PerformanceRunRepository(repo.sf)
+    run = await runs.create_run("owner", project_id, scenario["id"], scenario["definition_hash"], confirmed=True)
+
+    with pytest.raises(Conflict):
+        await runs.create_metrics_revision("owner", project_id, run["id"], actor="owner", confirmed=True)
+
+    tickets = [await runs.acknowledge_dispatch("owner", project_id, run["id"], ordinal, send_started_ns=100 + ordinal) for ordinal in range(run["population_count"])]
+    await runs.close_measurement_window("owner", project_id, run["id"], window_end_ns=106)
+    for ordinal, ticket in enumerate(tickets):
+        await runs.record_observation("owner", project_id, ticket, state="succeeded", finished_ns=200 + ordinal, elapsed_ms=0.1)
+
+    revision = await runs.create_metrics_revision("owner", project_id, run["id"], actor="reviewer", confirmed=True)
+    assert revision["schema_version"] == "performance-metrics.v1"
+    assert revision["applicability"] == "available"
+    assert revision["run_id"] == run["id"]
+    assert revision["project_id"] == project_id
+    assert revision["owner_id"] == "owner"
+    assert revision["metrics"]["cohort_count"] == 5
+    assert revision["status_counts"]["succeeded"] == run["population_count"]
+    assert len(revision["id"]) == 64
+    assert "PASS" not in str(revision)
+    assert revision["created_by"] == "reviewer"
+
+    repeated = await runs.create_metrics_revision("owner", project_id, run["id"], actor="reviewer", confirmed=True, revision_id=revision["id"])
+    assert repeated == revision
+    async with repo.sf() as session:
+        row = (await session.execute(select(t.performance_metric_revisions).where(t.performance_metric_revisions.c.id == revision["id"]))).mappings().one()
+        assert row["receipt_sha256"] == revision["receipt_sha256"]
+        audit = (
+            (
+                await session.execute(
+                    select(t.performance_run_audit.c.action, t.performance_run_audit.c.actor, t.performance_run_audit.c.details).where(
+                        t.performance_run_audit.c.run_id == run["id"], t.performance_run_audit.c.action == "metrics_revision_created"
+                    )
+                )
+            )
+            .mappings()
+            .all()
+        )
+        assert len(audit) == 1
+        assert audit[0]["actor"] == "reviewer"
+        assert audit[0]["details"] == {"revision_id": revision["id"], "snapshot_sha256": revision["snapshot_sha256"]}
+        with pytest.raises(IntegrityError):
+            await session.execute(update(t.performance_metric_revisions).where(t.performance_metric_revisions.c.id == revision["id"]).values(applicability="synthetic_only"))
+
+
+@pytest.mark.asyncio
+async def test_metrics_revision_preserves_unknown_measurement_population(prepared):
+    repo, project_id, scenario = await make_scenario(prepared)
+    runs = PerformanceRunRepository(repo.sf)
+    run = await runs.create_run("owner", project_id, scenario["id"], scenario["definition_hash"], confirmed=True)
+    warmup = await runs.acknowledge_dispatch("owner", project_id, run["id"], 0, send_started_ns=100)
+    unknown = await runs.acknowledge_dispatch("owner", project_id, run["id"], 1, send_started_ns=101)
+    await runs.record_observation("owner", project_id, warmup, state="succeeded", finished_ns=102, elapsed_ms=0.1)
+    await runs.record_observation("owner", project_id, unknown, state="unknown", finished_ns=103, elapsed_ms=2.0)
+
+    revision = await runs.create_metrics_revision("owner", project_id, run["id"], actor="owner", confirmed=True)
+
+    assert revision["status_counts"]["unknown"] == 1
+    assert revision["status_counts"]["not_dispatched"] == run["population_count"] - 2
+    assert revision["metrics"]["cohort_count"] == 1
+    assert revision["metrics"]["censored_count"] == 1
+    assert revision["metrics"]["state_counts"]["unknown"] == 1
+
+
+@pytest.mark.asyncio
+async def test_metrics_revision_for_synthetic_run_never_projects_synthetic_timings(prepared):
+    repo, project_id, scenario = await make_scenario(prepared)
+    runs = PerformanceRunRepository(repo.sf)
+    run = await runs.create_run("owner", project_id, scenario["id"], scenario["definition_hash"], confirmed=True)
+    await runs.admit_run("owner", project_id, run["id"], confirmed=True)
+    await runs.mark_synthetic_execution("owner", project_id, run["id"])
+    tickets = [await runs.acknowledge_dispatch("owner", project_id, run["id"], ordinal, send_started_ns=100 + ordinal) for ordinal in range(run["population_count"])]
+    await runs.close_measurement_window("owner", project_id, run["id"], window_end_ns=106)
+    for ordinal, ticket in enumerate(tickets):
+        await runs.record_observation("owner", project_id, ticket, state="succeeded", finished_ns=200 + ordinal, elapsed_ms=0.1)
+
+    revision = await runs.create_metrics_revision("owner", project_id, run["id"], actor="owner", confirmed=True)
+
+    assert revision["applicability"] == "synthetic_only"
+    assert revision["metrics"] is None
+    assert revision["status_counts"]["succeeded"] == run["population_count"]
+    dispatches = await runs.list_dispatches("owner", project_id, run["id"])
+    population = [
+        {
+            key: row[key]
+            for key in (
+                "ordinal",
+                "phase",
+                "state",
+                "send_started_ns",
+                "finished_ns",
+                "elapsed_ms",
+                "output_tokens",
+                "token_source",
+            )
+        }
+        for row in dispatches
+    ]
+    expected_population_hash = hashlib.sha256(
+        json.dumps(
+            population,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        ).encode("ascii")
+    ).hexdigest()
+    assert revision["population_sha256"] == expected_population_hash
 
 
 @pytest.mark.asyncio

@@ -1044,6 +1044,44 @@ performance_runs = Table(
 )
 Index("ix_evaluation_performance_run_owner_created", performance_runs.c.owner_id, performance_runs.c.created_at, performance_runs.c.id)
 
+performance_metric_revisions = Table(
+    "evaluation_performance_metric_revisions",
+    metadata,
+    Column("id", String(64), primary_key=True),
+    Column("project_id", String(64), nullable=False),
+    Column("run_id", String(64), nullable=False),
+    Column("owner_id", String(64), nullable=False),
+    Column("created_by", String(64), nullable=False),
+    Column("schema_version", String(40), nullable=False),
+    Column("applicability", String(24), nullable=False),
+    Column("scenario_hash", String(64), nullable=False),
+    Column("profile_hash", String(64), nullable=False),
+    Column("manifest_hash", String(64), nullable=False),
+    Column("window_start_ns", BigInteger),
+    Column("window_end_ns", BigInteger),
+    Column("population_sha256", String(64), nullable=False),
+    Column("status_counts", JSON, nullable=False),
+    Column("metrics", JSON),
+    Column("snapshot_sha256", String(64), nullable=False),
+    Column("receipt_sha256", String(64), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    ForeignKeyConstraint(["project_id", "run_id"], ["evaluation_performance_runs.project_id", "evaluation_performance_runs.id"]),
+    UniqueConstraint("project_id", "run_id", "id", name="uq_evaluation_performance_metric_revision_binding"),
+    CheckConstraint("schema_version = 'performance-metrics.v1'", name="ck_evaluation_performance_metric_revision_schema"),
+    CheckConstraint("applicability IN ('available','not_measured','synthetic_only')", name="ck_evaluation_performance_metric_revision_applicability"),
+    CheckConstraint("length(owner_id) BETWEEN 1 AND 64", name="ck_evaluation_performance_metric_revision_owner"),
+    CheckConstraint("length(created_by) BETWEEN 1 AND 64", name="ck_evaluation_performance_metric_revision_created_by"),
+    CheckConstraint("length(scenario_hash) = 64 AND scenario_hash = lower(scenario_hash)", name="ck_evaluation_performance_metric_revision_scenario_hash"),
+    CheckConstraint("length(profile_hash) = 64 AND profile_hash = lower(profile_hash)", name="ck_evaluation_performance_metric_revision_profile_hash"),
+    CheckConstraint("length(manifest_hash) = 64 AND manifest_hash = lower(manifest_hash)", name="ck_evaluation_performance_metric_revision_manifest_hash"),
+    CheckConstraint("length(population_sha256) = 64 AND population_sha256 = lower(population_sha256)", name="ck_evaluation_performance_metric_revision_population_hash"),
+    CheckConstraint("length(snapshot_sha256) = 64 AND snapshot_sha256 = lower(snapshot_sha256)", name="ck_evaluation_performance_metric_revision_snapshot_hash"),
+    CheckConstraint("length(receipt_sha256) = 64 AND receipt_sha256 = lower(receipt_sha256)", name="ck_evaluation_performance_metric_revision_receipt_hash"),
+    CheckConstraint("(window_start_ns IS NULL AND window_end_ns IS NULL) OR (window_start_ns >= 0 AND window_end_ns >= window_start_ns)", name="ck_evaluation_performance_metric_revision_window"),
+    CheckConstraint("(applicability = 'available' AND metrics IS NOT NULL) OR (applicability != 'available' AND metrics IS NULL)", name="ck_evaluation_performance_metric_revision_metrics"),
+)
+Index("ix_evaluation_performance_metric_revision_run", performance_metric_revisions.c.project_id, performance_metric_revisions.c.run_id, performance_metric_revisions.c.created_at)
+
 performance_dispatches = Table(
     "evaluation_performance_dispatches",
     metadata,
@@ -1173,7 +1211,7 @@ performance_run_audit = Table(
         "action IN ("
         "'run_created','run_admitted','dispatch_claimed','dispatch_acknowledged',"
         "'dispatch_started','measurement_window_closed','observation_recorded',"
-        "'run_interrupted','run_finished','response_access_granted','response_access_read','synthetic_mode_selected','run_cancel_requested'"
+        "'run_interrupted','run_finished','response_access_granted','response_access_read','synthetic_mode_selected','run_cancel_requested','metrics_revision_created'"
         ")",
         name="ck_evaluation_performance_run_audit_action",
     ),

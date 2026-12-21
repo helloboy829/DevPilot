@@ -7,7 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.evaluation.performance_metrics import build_metrics_envelope
 from app.evaluation.performance_run_repository import PerformanceRunRepository
 from app.evaluation.performance_scenario_repository import PerformanceScenarioRepository
-from app.evaluation.performance_scenarios import PerformanceRunAdmission, PerformanceRunCreate, PerformanceScenarioCreate
+from app.evaluation.performance_scenarios import PerformanceMetricsRevisionCreate, PerformanceRunAdmission, PerformanceRunCreate, PerformanceScenarioCreate
 from app.evaluation.qa_evidence import EvidenceAccessCreate
 from app.evaluation.repository import Conflict, NotFound
 from app.evaluation.request_protection import RequestProtectionError
@@ -175,6 +175,35 @@ async def get_performance_metrics(project_id: str, run_id: str, request: Request
     )
 
 
+@router.post("/{project_id}/performance-runs/{run_id}/metrics/revisions")
+@require_permission("evaluation_projects", "write")
+@require_permission("evaluation_projects", "review")
+async def create_performance_metrics_revision(project_id: str, run_id: str, payload: PerformanceMetricsRevisionCreate, request: Request):
+    owner, repository = await _context(request)
+    _require_human(request)
+    actor = str(request.state.auth.user.id)
+    result = await _result(_run_repo(repository).create_metrics_revision(owner, project_id, run_id, actor=actor, confirmed=payload.confirmed))
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/{project_id}/performance-runs/{run_id}/metrics/revisions")
+@require_permission("evaluation_projects", "read")
+async def list_performance_metrics_revisions(project_id: str, run_id: str, request: Request):
+    owner, repository = await _context(request)
+    _require_human(request)
+    revisions = await _result(_run_repo(repository).list_metrics_revisions(owner, project_id, run_id))
+    return JSONResponse({"revisions": revisions}, headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/{project_id}/performance-runs/{run_id}/metrics/revisions/{revision_id}")
+@require_permission("evaluation_projects", "read")
+async def get_performance_metrics_revision(project_id: str, run_id: str, revision_id: str, request: Request):
+    owner, repository = await _context(request)
+    _require_human(request)
+    revision = await _result(_run_repo(repository).get_metrics_revision(owner, project_id, run_id, revision_id))
+    return JSONResponse(revision, headers={"Cache-Control": "private, no-store"})
+
+
 @router.get("/{project_id}/performance-runs/{run_id}/dispatches")
 @require_permission("evaluation_projects", "read")
 async def list_performance_dispatches(
@@ -183,12 +212,15 @@ async def list_performance_dispatches(
     request: Request,
     offset: int = Query(default=0, ge=0, lt=11_000),
     limit: int = Query(default=100, ge=1, le=200),
+    phase: str | None = Query(default=None, pattern="^(warmup|measurement)$"),
+    state: str | None = Query(default=None, pattern="^(pending|dispatched|succeeded|failed|timeout|unknown|not_dispatched)$"),
+    sample_id: str | None = Query(default=None, min_length=1, max_length=80),
 ):
     owner, repository = await _context(request)
     _require_human(request)
     try:
-        dispatches = await _run_repo(repository).list_dispatches(owner, project_id, run_id, offset=offset, limit=limit)
-        return {"dispatches": dispatches, "offset": offset, "limit": limit}
+        page = await _run_repo(repository).list_dispatch_page(owner, project_id, run_id, offset=offset, limit=limit, phase=phase, state=state, sample_id=sample_id)
+        return {**page, "offset": offset, "limit": limit, "filters": {"phase": phase, "state": state, "sample_id": sample_id}}
     except NotFound:
         raise HTTPException(404, "Project or performance run not found") from None
     except Conflict:
