@@ -37,6 +37,8 @@ import type { ProjectList } from "@/core/evaluation/result-types";
 import { listResultProjects } from "@/core/evaluation/results-api";
 import { useI18n } from "@/core/i18n/hooks";
 
+import { PerformanceMatrixProjection } from "./performance-matrix-projection";
+
 const evidenceLimit = 1_048_576;
 const dispatchPageSize = 100;
 
@@ -466,6 +468,14 @@ function PerformanceResultsContent() {
                 ))}
               </div>
             </section>
+          )}
+
+          {runs.length > 0 && (
+            <PerformanceMatrixProjection
+              key={projectId}
+              projectId={projectId}
+              runs={runs}
+            />
           )}
 
           {run && (

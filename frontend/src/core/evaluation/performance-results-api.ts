@@ -193,6 +193,88 @@ export type PerformanceMetricsRevision = {
   created_at: string;
 };
 
+export type PerformanceMatrixSlotProjection = {
+  slot_id: string;
+  step: number;
+  concurrency: number;
+  repeat: number;
+  status:
+    | "missing_run"
+    | "revision_not_selected"
+    | "selected_available"
+    | "selected_synthetic_only"
+    | "selected_not_measured";
+  run: {
+    id: string;
+    status: string;
+    profile_hash: string;
+    manifest_hash: string;
+    population_count: number;
+  } | null;
+  selection: {
+    metrics_revision_id: string;
+    selected_by: string;
+    selected_at: string;
+    applicability: "available" | "not_measured" | "synthetic_only";
+    status_counts: Record<string, number>;
+    metrics: PerformanceMetrics | null;
+    population_sha256: string;
+    snapshot_sha256: string;
+  } | null;
+};
+
+export type PerformanceMatrixProjection = {
+  scenario_id: string;
+  scenario_hash: string;
+  matrix_id: string;
+  matrix_hash: string;
+  slot_count: number;
+  selected_count: number;
+  slots: PerformanceMatrixSlotProjection[];
+};
+
+export type PerformanceMatrixSelectionCreate = {
+  slot_id: string;
+  run_id: string;
+  metrics_revision_id: string;
+  confirmed: true;
+};
+
+export type PerformanceMatrixSelection = {
+  project_id: string;
+  scenario_id: string;
+  matrix_slot_id: string;
+  run_id: string;
+  metrics_revision_id: string;
+  selected_by: string;
+  selected_at: string;
+};
+
+export function getPerformanceMatrixProjection(
+  projectId: string,
+  scenarioId: string,
+) {
+  return evaluationApi<PerformanceMatrixProjection>(
+    `${base(projectId)}/performance-scenarios/${encodeURIComponent(scenarioId)}/matrix-projection`,
+    undefined,
+    "GET",
+    524288,
+  );
+}
+
+export function selectPerformanceMatrixRevision(
+  projectId: string,
+  scenarioId: string,
+  payload: PerformanceMatrixSelectionCreate,
+) {
+  return evaluationApi<PerformanceMatrixSelection>(
+    `${base(projectId)}/performance-scenarios/${encodeURIComponent(scenarioId)}/matrix-selections`,
+    payload,
+    "POST",
+    16384,
+  );
+}
+
 export function listPerformanceMetricsRevisions(
   projectId: string,
   runId: string,
