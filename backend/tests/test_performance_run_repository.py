@@ -31,6 +31,7 @@ from app.evaluation.qa_artifact_store import ResponseArtifactStore
 from app.evaluation.qa_evidence import EvidenceAccessCreate
 from app.evaluation.reference_repository import ReferenceRepository
 from app.evaluation.references import ReferenceContentInput, ReferenceSourceDTO, input_snapshot_hash
+from app.evaluation.registry import fingerprint
 from app.evaluation.repository import Conflict, NotFound
 
 
@@ -53,7 +54,7 @@ def profile(**changes):
     )
 
 
-async def make_scenario(prepared, *, profile_overrides=None):
+async def make_scenario(prepared, *, profile_overrides=None, concurrency_steps=None, repeats=None):
     repo, _, project_id, source_plan, _ = prepared
     source = source_plan["definition"]
     plan = await repo.create_plan(
@@ -68,7 +69,15 @@ async def make_scenario(prepared, *, profile_overrides=None):
             )
         ),
     )
-    scenario = await PerformanceScenarioRepository(repo.sf).create("owner", project_id, source_plan["component_id"], plan["id"], profile(**(profile_overrides or {})))
+    scenario = await PerformanceScenarioRepository(repo.sf).create(
+        "owner",
+        project_id,
+        source_plan["component_id"],
+        plan["id"],
+        profile(**(profile_overrides or {})),
+        concurrency_steps=concurrency_steps,
+        repeats=repeats,
+    )
     return repo, project_id, scenario
 
 
@@ -87,6 +96,97 @@ async def test_create_run_freezes_scenario_population_and_is_owner_scoped(prepar
     assert [row["phase"] for row in dispatches] == ["warmup", "measurement", "measurement", "measurement", "measurement", "measurement"]
     with pytest.raises(NotFound):
         await runs.get_run("another-owner", project_id, run["id"])
+
+
+@pytest.mark.asyncio
+async def test_matrix_run_freezes_exact_slot_profile_and_rejects_duplicate_slot(prepared):
+    repo, _, project_id, source_plan, _ = prepared
+    source = source_plan["definition"]
+    plan = await repo.create_plan(
+        "owner",
+        project_id,
+        source_plan["component_id"],
+        PlanCreate.model_validate(
+            draft(
+                {"id": source["request_version_id"], "protected_hash": source["request_protected_hash"]},
+                {"id": source["dataset_id"], "revision": source["dataset_revision"], "content_hash": source["dataset_hash"]},
+                limits=limits(mode="performance", request_count=5),
+            )
+        ),
+    )
+    base = profile(concurrency=1, max_in_flight=4)
+    scenario = await PerformanceScenarioRepository(repo.sf).create("owner", project_id, source_plan["component_id"], plan["id"], base, concurrency_steps=[1, 2, 4], repeats=2)
+    slot = scenario["definition"]["matrix"]["slots"][2]
+    runs = PerformanceRunRepository(repo.sf, request_protection=repo.protection)
+
+    run = await runs.create_run("owner", project_id, scenario["id"], scenario["definition_hash"], confirmed=True, matrix_slot_id=slot["slot_id"])
+
+    assert run["matrix_slot_id"] == slot["slot_id"]
+    assert run["profile_hash"] == slot["profile_hash"]
+    assert run["status"] == "created"
+    await runs.admit_run("owner", project_id, run["id"], confirmed=True)
+    admitted = await runs.get_run("owner", project_id, run["id"])
+    assert admitted["status"] == "running"
+    assert admitted["state_counts"]["pending"] == admitted["population_count"] == 6
+    snapshot = await runs.get_execution_snapshot("owner", project_id, run["id"])
+    assert snapshot["profile"].concurrency == 2
+    assert fingerprint(snapshot["profile"].model_dump(mode="json")) == slot["profile_hash"]
+    assert len(snapshot["manifest"]) == run["population_count"]
+    with pytest.raises(IntegrityError):
+        async with repo.sf.begin() as session:
+            await session.execute(update(t.performance_runs).where(t.performance_runs.c.id == run["id"]).values(matrix_slot_id="f" * 64))
+    with pytest.raises(Conflict):
+        await runs.create_run("owner", project_id, scenario["id"], scenario["definition_hash"], confirmed=True, matrix_slot_id=slot["slot_id"])
+
+
+@pytest.mark.asyncio
+async def test_concurrent_matrix_slot_binding_has_one_atomic_winner(prepared):
+    repo, project_id, scenario = await make_scenario(
+        prepared,
+        profile_overrides={"concurrency": 1, "max_in_flight": 2},
+        concurrency_steps=[1, 2],
+        repeats=1,
+    )
+    runs = PerformanceRunRepository(repo.sf)
+    slot_id = scenario["definition"]["matrix"]["slots"][0]["slot_id"]
+
+    results = await asyncio.gather(
+        *(
+            runs.create_run(
+                "owner",
+                project_id,
+                scenario["id"],
+                scenario["definition_hash"],
+                confirmed=True,
+                run_id=run_id,
+                matrix_slot_id=slot_id,
+            )
+            for run_id in ("a" * 32, "b" * 32)
+        ),
+        return_exceptions=True,
+    )
+
+    assert sum(isinstance(result, dict) for result in results) == 1
+    assert sum(isinstance(result, Conflict) for result in results) == 1
+    async with repo.sf() as session:
+        stored_runs = (
+            (
+                await session.execute(
+                    select(t.performance_runs.c.id).where(
+                        t.performance_runs.c.project_id == project_id,
+                        t.performance_runs.c.scenario_id == scenario["id"],
+                        t.performance_runs.c.matrix_slot_id == slot_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        dispatch_ids = (await session.execute(select(t.performance_dispatches.c.id).where(t.performance_dispatches.c.run_id.in_(stored_runs)))).scalars().all()
+        audit_actions = (await session.execute(select(t.performance_run_audit.c.action).where(t.performance_run_audit.c.run_id.in_(stored_runs)))).scalars().all()
+    assert len(stored_runs) == 1
+    assert len(dispatch_ids) == len(scenario["definition"]["manifest"])
+    assert audit_actions == ["run_created"]
 
 
 @pytest.mark.asyncio

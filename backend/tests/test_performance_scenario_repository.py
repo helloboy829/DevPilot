@@ -3,7 +3,7 @@ import json
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from test_dispatch_journal import prepared as prepared
 from test_evaluation_plans import draft, limits
 
@@ -16,6 +16,7 @@ from app.evaluation.performance_scenarios import PerformanceProfile
 from app.evaluation.plans import PlanCreate
 from app.evaluation.reference_repository import ReferenceRepository
 from app.evaluation.references import ReferenceContentInput, ReferenceSourceDTO, input_snapshot_hash
+from app.evaluation.registry import fingerprint
 from app.evaluation.repository import Conflict, NotFound
 
 
@@ -66,6 +67,34 @@ async def test_scenario_freezes_sorted_manifest_owner_scope_and_audit(prepared):
     assert events == ["scenario_frozen"]
     with pytest.raises(NotFound):
         await scenarios.get("another-owner", project_id, result["id"])
+
+
+@pytest.mark.asyncio
+async def test_scenario_persists_and_revalidates_frozen_concurrency_matrix(prepared):
+    repo, _, project_id, source_plan, _ = prepared
+    source = source_plan["definition"]
+    version = {"id": source["request_version_id"], "protected_hash": source["request_protected_hash"]}
+    dataset = {"id": source["dataset_id"], "revision": source["dataset_revision"], "content_hash": source["dataset_hash"]}
+    plan = await repo.create_plan(
+        "owner",
+        project_id,
+        source_plan["component_id"],
+        PlanCreate.model_validate(draft(version, dataset, limits=limits(mode="performance", request_count=5))),
+    )
+
+    scenario = await PerformanceScenarioRepository(repo.sf).create("owner", project_id, source_plan["component_id"], plan["id"], profile(max_in_flight=8), concurrency_steps=[1, 2, 4], repeats=2)
+
+    matrix = scenario["definition"]["matrix"]
+    assert matrix["schema"] == "devpilot-performance-matrix.v1"
+    assert len(matrix["slots"]) == 6
+    assert matrix["planned_request_count_total"] == 36
+    assert len({slot["slot_id"] for slot in matrix["slots"]}) == 6
+    assert await PerformanceScenarioRepository(repo.sf).get("owner", project_id, scenario["id"]) == scenario
+    changed = {**scenario["definition"], "matrix": {**matrix, "repeats": 3}}
+    async with repo.sf.begin() as session:
+        await session.execute(update(t.performance_scenarios).where(t.performance_scenarios.c.id == scenario["id"]).values(definition=changed, definition_hash=fingerprint(changed)))
+    with pytest.raises(Conflict):
+        await PerformanceScenarioRepository(repo.sf).get("owner", project_id, scenario["id"])
 
 
 @pytest.mark.asyncio

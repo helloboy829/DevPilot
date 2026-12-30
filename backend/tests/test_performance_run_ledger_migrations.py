@@ -25,6 +25,9 @@ async def test_performance_run_ledger_migration_is_reversible_and_matches_metada
         await schema.upgrade_evaluation_schema(engine)
         async with engine.connect() as connection:
             names = await connection.run_sync(lambda conn: set(inspect(conn).get_table_names()))
+            columns = await connection.run_sync(lambda conn: {item["name"] for item in inspect(conn).get_columns("evaluation_performance_runs")})
+            unique_constraints = await connection.run_sync(lambda conn: inspect(conn).get_unique_constraints("evaluation_performance_runs"))
+            triggers = await connection.run_sync(lambda conn: conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type = 'trigger'").scalars().all())
             differences = await connection.run_sync(
                 lambda conn: compare_metadata(
                     MigrationContext.configure(
@@ -43,6 +46,9 @@ async def test_performance_run_ledger_migration_is_reversible_and_matches_metada
             "evaluation_performance_evidence_access_grants",
         }
         assert expected <= names
+        assert "matrix_slot_id" in columns
+        assert any(item["name"] == "uq_evaluation_performance_run_matrix_slot" for item in unique_constraints)
+        assert "tr_evaluation_performance_run_matrix_slot_immutable" in triggers
         assert differences == []
 
         def downgrade():
@@ -98,7 +104,13 @@ async def test_performance_run_ledger_postgresql_migration_is_reversible_and_mat
                 )
             )
             assert differences == []
-            assert (await connection.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0036"
+            assert (await connection.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0037"
+            slot_trigger = (
+                await connection.execute(text("SELECT tgname FROM pg_trigger WHERE tgrelid = 'evaluation_performance_runs'::regclass AND NOT tgisinternal AND tgname = 'tr_evaluation_performance_run_matrix_slot_immutable'"))
+            ).scalar_one_or_none()
+            assert slot_trigger == "tr_evaluation_performance_run_matrix_slot_immutable"
+            slot_function = (await connection.execute(text("SELECT proname FROM pg_proc WHERE proname = 'reject_performance_matrix_slot_rebind'"))).scalar_one_or_none()
+            assert slot_function == "reject_performance_matrix_slot_rebind"
 
         config = Config()
         config.set_main_option("script_location", str(Path(schema.__file__).parent / "migrations"))
@@ -108,10 +120,16 @@ async def test_performance_run_ledger_postgresql_migration_is_reversible_and_mat
             names = await connection.run_sync(lambda conn: set(inspect(conn).get_table_names()))
             assert "evaluation_performance_evidence_access_grants" not in names
             assert (await connection.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0026"
+            slot_trigger = (
+                await connection.execute(text("SELECT tgname FROM pg_trigger WHERE tgrelid = 'evaluation_performance_runs'::regclass AND NOT tgisinternal AND tgname = 'tr_evaluation_performance_run_matrix_slot_immutable'"))
+            ).scalar_one_or_none()
+            slot_function = (await connection.execute(text("SELECT proname FROM pg_proc WHERE proname = 'reject_performance_matrix_slot_rebind'"))).scalar_one_or_none()
+            assert slot_trigger is None
+            assert slot_function is None
 
         await schema.upgrade_evaluation_schema(engine)
         async with engine.connect() as connection:
-            assert (await connection.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0036"
+            assert (await connection.execute(text("SELECT version_num FROM devpilot_alembic_version"))).scalar_one() == "eval_0037"
     finally:
         await engine.dispose()
         await asyncio.to_thread(drop)

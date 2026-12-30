@@ -48,7 +48,7 @@ async def test_dat03_review_archive_schema_is_additive_and_immutable(engine):
         trigger_names = await connection.run_sync(lambda conn: {row[0] for row in conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='trigger'").all()})
         assert {f"tr_{table}_immutable_{action}" for table in DAT03B_TABLES for action in ("update", "delete")} <= trigger_names
         assert {f"tr_{PERFORMANCE_METRIC_REVISION_TABLE}_immutable_{action}" for action in ("update", "delete")} <= trigger_names
-        assert await connection.run_sync(lambda conn: conn.exec_driver_sql("SELECT version_num FROM devpilot_alembic_version").scalar_one()) == "eval_0036"
+        assert await connection.run_sync(lambda conn: conn.exec_driver_sql("SELECT version_num FROM devpilot_alembic_version").scalar_one()) == "eval_0037"
 
         def parity(conn):
             context = MigrationContext.configure(
@@ -81,4 +81,4 @@ async def test_dat03_review_archive_migration_downgrades_and_reupgrades_without_
         names = await connection.run_sync(lambda conn: set(inspect(conn).get_table_names()))
         assert DAT03B_TABLES <= names
         assert PERFORMANCE_METRIC_REVISION_TABLE in names
-        assert await connection.run_sync(lambda conn: conn.exec_driver_sql("SELECT version_num FROM devpilot_alembic_version").scalar_one()) == "eval_0036"
+        assert await connection.run_sync(lambda conn: conn.exec_driver_sql("SELECT version_num FROM devpilot_alembic_version").scalar_one()) == "eval_0037"
