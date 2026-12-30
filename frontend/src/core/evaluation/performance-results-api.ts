@@ -22,6 +22,8 @@ export type PerformanceProfile = {
 export type PerformanceScenarioCreate = {
   plan_id: string;
   profile: PerformanceProfile;
+  concurrency_steps?: number[];
+  repeats?: number;
   confirmed: true;
 };
 
@@ -49,6 +51,22 @@ export type PerformanceScenario = {
       case_id: string;
       iteration: number;
     }>;
+    matrix?: {
+      matrix_id: string;
+      matrix_hash: string;
+      repeats: number;
+      steps: Array<{ concurrency: number; profile_hash: string }>;
+      profiles: PerformanceProfile[];
+      slots: Array<{
+        slot_id: string;
+        step: number;
+        concurrency: number;
+        repeat: number;
+        profile_hash: string;
+      }>;
+      planned_request_count_total: number;
+      max_total_bytes_total: number;
+    };
   };
   definition_hash: string;
   created_by: string;
@@ -59,6 +77,7 @@ export type PerformanceRunCreate = {
   run_id: string;
   scenario_id: string;
   scenario_hash: string;
+  matrix_slot_id?: string;
   confirmed: true;
 };
 
@@ -120,6 +139,7 @@ export type PerformanceRun = {
   id: string;
   project_id: string;
   scenario_id: string;
+  matrix_slot_id?: string | null;
   owner_id: string;
   scenario_hash: string;
   profile_hash: string;

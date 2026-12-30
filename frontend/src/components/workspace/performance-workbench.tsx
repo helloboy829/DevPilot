@@ -58,6 +58,20 @@ const profileFields: Array<{
 ];
 
 const inputStyle = "bg-background w-full rounded-md border px-3 py-2 text-sm";
+function parseConcurrencySteps(text: string): number[] | null {
+  const parts = text.split(",");
+  if (parts.length < 2 || parts.length > 16) return null;
+  const steps = parts.map((part) => {
+    const value = part.trim();
+    return /^\d+$/.test(value) ? Number(value) : Number.NaN;
+  });
+  if (
+    steps.some((step) => !Number.isInteger(step) || step < 1 || step > 64) ||
+    steps.some((step, index) => index > 0 && steps[index - 1]! >= step)
+  )
+    return null;
+  return steps;
+}
 
 export default function PerformanceWorkbench() {
   const { user } = useAuth();
@@ -80,13 +94,23 @@ function PerformanceWorkbenchContent() {
   const [planId, setPlanId] = useState("");
   const [scenario, setScenario] = useState<PerformanceScenario | null>(null);
   const [profile, setProfile] = useState(initialProfile);
+  const [matrixStepsText, setMatrixStepsText] = useState("");
+  const [matrixRepeatsText, setMatrixRepeatsText] = useState("");
+  const [matrixSlotId, setMatrixSlotId] = useState("");
   const [freezeConfirmed, setFreezeConfirmed] = useState(false);
   const [runConfirmed, setRunConfirmed] = useState(false);
   const [scenarioWriteUncertain, setScenarioWriteUncertain] = useState(false);
+  const scenarioWriteScope = useRef<{
+    projectId: string;
+    componentId: string;
+  } | null>(null);
   const [createdRun, setCreatedRun] = useState<PerformanceRun | null>(null);
   const [pendingRun, setPendingRun] = useState<{
     projectId: string;
     id: string;
+    scenarioId: string;
+    scenarioHash: string;
+    matrixSlotId: string | null;
   } | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -140,6 +164,29 @@ function PerformanceWorkbenchContent() {
       profile.max_request_bytes + profile.max_response_bytes &&
     profile.max_total_bytes <= 1_000_000_000,
   );
+  const matrixRequested =
+    matrixStepsText.trim() !== "" || matrixRepeatsText.trim() !== "";
+  const matrixSteps = matrixStepsText.trim()
+    ? parseConcurrencySteps(matrixStepsText)
+    : [];
+  const matrixRepeats = matrixRepeatsText.trim()
+    ? Number(matrixRepeatsText)
+    : Number.NaN;
+  const validMatrix =
+    !matrixRequested ||
+    (matrixSteps !== null &&
+      matrixSteps.length >= 2 &&
+      matrixRepeatsText.trim() !== "" &&
+      Number.isInteger(matrixRepeats) &&
+      matrixRepeats >= 1 &&
+      matrixRepeats <= 100 &&
+      matrixSteps.every((step) => step <= profile.max_in_flight) &&
+      matrixSteps.length *
+        matrixRepeats *
+        (profile.measured_request_count + profile.warmup_request_count) <=
+        100_000 &&
+      matrixSteps.length * matrixRepeats * profile.max_total_bytes <=
+        1_000_000_000);
 
   useEffect(() => {
     alive.current = true;
@@ -170,6 +217,10 @@ function PerformanceWorkbenchContent() {
     setComponentsLoaded(false);
     setPlansLoaded(false);
     setScenarioWriteUncertain(false);
+    scenarioWriteScope.current = null;
+    setMatrixStepsText("");
+    setMatrixRepeatsText("");
+    setMatrixSlotId("");
     setComponentId("");
     setPlanId("");
     setScenario(null);
@@ -179,7 +230,7 @@ function PerformanceWorkbenchContent() {
   }
 
   async function runAction(name: string, action: () => Promise<void>) {
-    if (lock.current) return;
+    if (lock.current || (scenarioWriteUncertain && name !== "plans")) return;
     lock.current = true;
     const token = epoch.current;
     setBusy(name);
@@ -204,6 +255,7 @@ function PerformanceWorkbenchContent() {
   }
 
   function loadProjects() {
+    if (scenarioWriteUncertain) return;
     void runAction("projects", async () => {
       const result = await listResultProjects();
       if (!alive.current) return;
@@ -238,7 +290,7 @@ function PerformanceWorkbenchContent() {
   }
 
   function loadComponents() {
-    if (!projectId) return;
+    if (!projectId || scenarioWriteUncertain) return;
     void runAction("components", async () => {
       const result = await evaluationApi<{ components: ProjectComponent[] }>(
         `evaluation/projects/${encodeURIComponent(projectId)}/components`,
@@ -253,13 +305,27 @@ function PerformanceWorkbenchContent() {
 
   function loadPlansAndScenarios() {
     if (!projectId || !componentId) return;
+    const projectForRead = projectId;
+    const componentForRead = componentId;
     void runAction("plans", async () => {
-      const base = `evaluation/projects/${encodeURIComponent(projectId)}/components/${encodeURIComponent(componentId)}`;
+      const base = `evaluation/projects/${encodeURIComponent(projectForRead)}/components/${encodeURIComponent(componentForRead)}`;
       const [planResult, scenarioResult] = await Promise.all([
         evaluationApi<{ plans: FrozenPlan[] }>(`${base}/plans`),
-        listPerformanceScenarios(projectId, componentId),
+        listPerformanceScenarios(projectForRead, componentForRead),
       ]);
-      if (!alive.current) return;
+      if (
+        !alive.current ||
+        projectId !== projectForRead ||
+        componentId !== componentForRead
+      )
+        return;
+      const unresolvedScope = scenarioWriteScope.current;
+      if (
+        scenarioWriteUncertain &&
+        (unresolvedScope?.projectId !== projectForRead ||
+          unresolvedScope?.componentId !== componentForRead)
+      )
+        return;
       setPlans(
         planResult.plans.filter(
           (plan) => plan.scope === "frozen_definition_only",
@@ -269,25 +335,35 @@ function PerformanceWorkbenchContent() {
       setPlanId("");
       setScenario(null);
       setProfile(initialProfile);
+      setMatrixStepsText("");
+      setMatrixRepeatsText("");
+      setMatrixSlotId("");
       setPlansLoaded(true);
       setScenarioWriteUncertain(false);
+      scenarioWriteScope.current = null;
       clearConfirmations();
     });
   }
 
   function changeProject(value: string) {
+    if (scenarioWriteUncertain) return;
     scopeChanged();
     setProjectId(value);
     setProjectsLoaded(true);
   }
 
   function changeComponent(value: string) {
+    if (scenarioWriteUncertain) return;
     epoch.current += 1;
     setComponentId(value);
     setPlans([]);
     setScenarios([]);
     setPlansLoaded(false);
     setScenarioWriteUncertain(false);
+    scenarioWriteScope.current = null;
+    setMatrixStepsText("");
+    setMatrixRepeatsText("");
+    setMatrixSlotId("");
     setPlanId("");
     setScenario(null);
     setProfile(initialProfile);
@@ -297,6 +373,7 @@ function PerformanceWorkbenchContent() {
   }
 
   function changePlan(value: string) {
+    if (scenarioWriteUncertain) return;
     const next = plans.find(
       (plan) =>
         plan.id === value && plan.definition.limits.mode === "performance",
@@ -306,6 +383,9 @@ function PerformanceWorkbenchContent() {
       ...initialProfile,
       measured_request_count: next?.definition.limits.request_count ?? 1,
     });
+    setMatrixStepsText("");
+    setMatrixRepeatsText("");
+    setMatrixSlotId("");
     setScenario(null);
     setCreatedRun(null);
     clearConfirmations();
@@ -313,6 +393,16 @@ function PerformanceWorkbenchContent() {
 
   function editProfile(key: keyof PerformanceProfile, value: number | null) {
     setProfile((current) => ({ ...current, [key]: value }));
+    setScenario(null);
+    setMatrixSlotId("");
+    setCreatedRun(null);
+    clearConfirmations();
+  }
+
+  function editMatrix(steps: string, repeats: string) {
+    setMatrixStepsText(steps);
+    setMatrixRepeatsText(repeats);
+    setMatrixSlotId("");
     setScenario(null);
     setCreatedRun(null);
     clearConfirmations();
@@ -327,6 +417,12 @@ function PerformanceWorkbenchContent() {
     if (!frozenPlan) return;
     setPlanId(frozenPlan.id);
     setProfile(row.definition.profile);
+    setMatrixStepsText(
+      row.definition.matrix?.steps.map((step) => step.concurrency).join(", ") ??
+        "",
+    );
+    setMatrixRepeatsText(row.definition.matrix?.repeats.toString() ?? "");
+    setMatrixSlotId("");
     setScenario(row);
     setCreatedRun(null);
     clearConfirmations();
@@ -338,19 +434,43 @@ function PerformanceWorkbenchContent() {
       !componentId ||
       !selectedPlan ||
       !validProfile ||
+      !validMatrix ||
       !freezeConfirmed ||
       busy
     )
       return;
+    const projectForWrite = projectId;
+    const componentForWrite = componentId;
+    const planForWrite = selectedPlan;
+    const stepsForWrite = matrixRequested && matrixSteps ? matrixSteps : [];
+    const repeatsForWrite = matrixRequested ? matrixRepeats : null;
+    scenarioWriteScope.current = {
+      projectId: projectForWrite,
+      componentId: componentForWrite,
+    };
     void runAction("freeze", async () => {
-      const result = await createPerformanceScenario(projectId, componentId, {
-        plan_id: selectedPlan.id,
-        profile,
-        confirmed: true,
-      });
+      const result = await createPerformanceScenario(
+        projectForWrite,
+        componentForWrite,
+        {
+          plan_id: planForWrite.id,
+          profile,
+          ...(matrixRequested
+            ? { concurrency_steps: stepsForWrite, repeats: repeatsForWrite! }
+            : {}),
+          confirmed: true,
+        },
+      );
+      if (matrixRequested && !result.definition.matrix) {
+        throw new Error(
+          "Frozen matrix response is missing its matrix definition",
+        );
+      }
       if (!alive.current) return;
       setScenario(result);
       setScenarios((current) => [result, ...current]);
+      scenarioWriteScope.current = null;
+      setScenarioWriteUncertain(false);
       setFreezeConfirmed(false);
       setRunConfirmed(false);
       setNotice(
@@ -364,6 +484,17 @@ function PerformanceWorkbenchContent() {
 
   function createLedger() {
     if (!projectId || !scenario || !runConfirmed || busy || pendingRun) return;
+    const matrix = scenario.definition.matrix;
+    const slot = matrix?.slots.find((item) => item.slot_id === matrixSlotId);
+    const slotRun = slot
+      ? runRows.find(
+          (run) =>
+            run.scenario_id === scenario.id &&
+            run.matrix_slot_id === slot.slot_id,
+        )
+      : undefined;
+    if (matrix && (!slot || !runListLoaded || runCursor || slotRun)) return;
+
     const runId = Array.from(
       globalThis.crypto.getRandomValues(new Uint8Array(16)),
     )
@@ -371,18 +502,37 @@ function PerformanceWorkbenchContent() {
       .join("");
     const projectForWrite = projectId;
     const scenarioForWrite = scenario;
-    setPendingRun({ projectId: projectForWrite, id: runId });
+    const slotIdForWrite = slot?.slot_id ?? null;
+    setPendingRun({
+      projectId: projectForWrite,
+      id: runId,
+      scenarioId: scenarioForWrite.id,
+      scenarioHash: scenarioForWrite.definition_hash,
+      matrixSlotId: slotIdForWrite,
+    });
     setRunConfirmed(false);
     void runAction("run", async () => {
       const result = await createPerformanceRun(projectForWrite, {
         run_id: runId,
         scenario_id: scenarioForWrite.id,
         scenario_hash: scenarioForWrite.definition_hash,
+        ...(slotIdForWrite ? { matrix_slot_id: slotIdForWrite } : {}),
         confirmed: true,
       });
+      if (
+        result.id !== runId ||
+        result.scenario_id !== scenarioForWrite.id ||
+        result.scenario_hash !== scenarioForWrite.definition_hash ||
+        (result.matrix_slot_id ?? null) !== slotIdForWrite
+      )
+        throw new Error("Run response does not match the exact requested slot");
       if (!alive.current) return;
       setPendingRun(null);
       setCreatedRun(result);
+      setRunRows((current) => [
+        result,
+        ...current.filter((row) => row.id !== result.id),
+      ]);
       setNotice(
         t(
           "Ledger only: this did not start a Worker, dispatch requests, measure a target, or produce target metrics.",
@@ -397,10 +547,26 @@ function PerformanceWorkbenchContent() {
   function reconcileRunId(exactProjectId: string, exactRunId: string) {
     if (busy) return;
     const scopeEpoch = epoch.current;
+    const pending =
+      pendingRun?.projectId === exactProjectId && pendingRun.id === exactRunId
+        ? pendingRun
+        : null;
     void runAction("reconcile", async () => {
       const result = await getPerformanceRun(exactProjectId, exactRunId);
       if (!alive.current || scopeEpoch !== epoch.current) return;
+      if (
+        result.id !== exactRunId ||
+        (pending &&
+          (result.scenario_id !== pending.scenarioId ||
+            result.scenario_hash !== pending.scenarioHash ||
+            (result.matrix_slot_id ?? null) !== pending.matrixSlotId))
+      )
+        throw new Error("Exact run lookup did not match the original request");
       setCreatedRun(result);
+      setRunRows((current) => [
+        result,
+        ...current.filter((row) => row.id !== result.id),
+      ]);
       setPendingRun((current) =>
         current?.projectId === exactProjectId && current.id === exactRunId
           ? null
@@ -409,8 +575,8 @@ function PerformanceWorkbenchContent() {
       setRunConfirmed(false);
       setNotice(
         t(
-          "The original run ID was reconciled. Ledger only; no Worker or target request was started.",
-          "已按原运行ID对账。仅为台账；未启动Worker或目标请求。",
+          "The original run ID was reconciled and its slot binding verified. Ledger only; no Worker or target request was started.",
+          "已按原运行ID完成对账并核验槽位绑定。仅为台账；未启动Worker或目标请求。",
         ),
       );
     });
@@ -420,15 +586,33 @@ function PerformanceWorkbenchContent() {
     if (!pendingRun || busy) return;
     reconcileRunId(pendingRun.projectId, pendingRun.id);
   }
-
   const freezeEnabled = Boolean(
     selectedPlan &&
     validProfile &&
+    validMatrix &&
     freezeConfirmed &&
     !busy &&
     !scenarioWriteUncertain,
   );
-  const runEnabled = Boolean(scenario && runConfirmed && !busy && !pendingRun);
+  const selectedMatrixSlot = scenario?.definition.matrix?.slots.find(
+    (slot) => slot.slot_id === matrixSlotId,
+  );
+  const selectedSlotRun = selectedMatrixSlot
+    ? runRows.find(
+        (run) =>
+          run.scenario_id === scenario?.id &&
+          run.matrix_slot_id === selectedMatrixSlot.slot_id,
+      )
+    : undefined;
+  const runEnabled = Boolean(
+    scenario &&
+    runConfirmed &&
+    !busy &&
+    !scenarioWriteUncertain &&
+    !pendingRun &&
+    (!scenario.definition.matrix ||
+      (selectedMatrixSlot && runListLoaded && !runCursor && !selectedSlotRun)),
+  );
 
   return (
     <WorkspaceContainer>
@@ -530,7 +714,7 @@ function PerformanceWorkbenchContent() {
             <Button
               type="button"
               variant="outline"
-              disabled={Boolean(busy)}
+              disabled={Boolean(busy) || scenarioWriteUncertain}
               onClick={loadProjects}
             >
               {t("Load projects", "加载项目")}
@@ -542,6 +726,7 @@ function PerformanceWorkbenchContent() {
                   className={inputStyle}
                   aria-label={t("Project", "项目")}
                   value={projectId}
+                  disabled={Boolean(busy) || scenarioWriteUncertain}
                   onChange={(event) => changeProject(event.target.value)}
                 >
                   <option value="">{t("Select project", "选择项目")}</option>
@@ -557,7 +742,7 @@ function PerformanceWorkbenchContent() {
               <Button
                 type="button"
                 variant="outline"
-                disabled={Boolean(busy)}
+                disabled={Boolean(busy) || scenarioWriteUncertain}
                 onClick={loadComponents}
               >
                 {t("Load components", "加载组件")}
@@ -570,6 +755,7 @@ function PerformanceWorkbenchContent() {
                   className={inputStyle}
                   aria-label={t("Component", "组件")}
                   value={componentId}
+                  disabled={Boolean(busy) || scenarioWriteUncertain}
                   onChange={(event) => changeComponent(event.target.value)}
                 >
                   <option value="">{t("Select component", "选择组件")}</option>
@@ -598,6 +784,7 @@ function PerformanceWorkbenchContent() {
                   className={inputStyle}
                   aria-label={t("Frozen performance plan", "冻结的性能计划")}
                   value={planId}
+                  disabled={Boolean(busy) || scenarioWriteUncertain}
                   onChange={(event) => changePlan(event.target.value)}
                 >
                   <option value="">
@@ -771,6 +958,56 @@ function PerformanceWorkbenchContent() {
                   />
                 </label>
               </div>
+              <fieldset
+                className="grid gap-4 border-t pt-4 sm:grid-cols-2"
+                disabled={Boolean(busy) || scenarioWriteUncertain}
+              >
+                <legend className="px-1 text-sm font-medium">
+                  {t("Frozen matrix (optional)", "冻结矩阵（可选）")}
+                </legend>
+                <label className="space-y-1 text-sm">
+                  <span>
+                    {t(
+                      "Concurrency steps (2-16, increasing)",
+                      "并发阶梯（2-16 个，递增）",
+                    )}
+                  </span>
+                  <input
+                    className={inputStyle}
+                    aria-label="Concurrency steps"
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="1, 2, 4"
+                    value={matrixStepsText}
+                    onChange={(event) =>
+                      editMatrix(event.target.value, matrixRepeatsText)
+                    }
+                  />
+                </label>
+                <label className="space-y-1 text-sm">
+                  <span>{t("Repeats (1-100)", "重复次数（1-100）")}</span>
+                  <input
+                    className={inputStyle}
+                    aria-label="Matrix repeats"
+                    type="number"
+                    min={1}
+                    max={100}
+                    step={1}
+                    value={matrixRepeatsText}
+                    onChange={(event) =>
+                      editMatrix(matrixStepsText, event.target.value)
+                    }
+                  />
+                </label>
+              </fieldset>
+              {matrixRequested && !validMatrix && (
+                <p role="alert" className="text-destructive text-sm">
+                  {t(
+                    "Matrix requires 2-16 strictly increasing steps within max in flight, 1-100 repeats, and aggregate budgets within limits.",
+                    "矩阵需包含 2-16 个严格递增且不超过最大并发的阶梯、1-100 次重复，且总预算不得超限。",
+                  )}
+                </p>
+              )}
               {!validProfile && (
                 <p role="alert" className="text-destructive text-sm">
                   {t(
@@ -802,7 +1039,7 @@ function PerformanceWorkbenchContent() {
             </section>
           )}
 
-          {plansLoaded && scenarios.length > 0 && (
+          {plansLoaded && (
             <section
               className="space-y-3 rounded-xl border p-5"
               aria-labelledby="frozen-scenarios-heading"
@@ -810,19 +1047,28 @@ function PerformanceWorkbenchContent() {
               <h2 id="frozen-scenarios-heading" className="font-semibold">
                 {t("Frozen scenarios", "已冻结场景")}
               </h2>
-              <ul className="space-y-2">
-                {scenarios.map((row) => (
-                  <li key={row.id}>
-                    <button
-                      type="button"
-                      className="text-left underline underline-offset-4"
-                      onClick={() => selectScenario(row)}
-                    >
-                      {row.id} · {row.definition_hash}
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              {scenarios.length === 0 ? (
+                <p className="text-sm">
+                  {t(
+                    "No frozen scenarios found for this component.",
+                    "此组件没有冻结场景。",
+                  )}
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {scenarios.map((row) => (
+                    <li key={row.id}>
+                      <button
+                        type="button"
+                        className="text-left underline underline-offset-4"
+                        onClick={() => selectScenario(row)}
+                      >
+                        {row.id} · {row.definition_hash}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </section>
           )}
 
@@ -837,6 +1083,91 @@ function PerformanceWorkbenchContent() {
               <p className="text-sm">
                 {scenario.id} · SHA-256 {scenario.definition_hash}
               </p>
+              {scenario.definition.matrix && (
+                <div
+                  className="space-y-3 border-y py-3"
+                  aria-label="Frozen matrix slots"
+                >
+                  <h3 className="font-medium">
+                    {t("Frozen matrix slots", "冻结矩阵槽位")}
+                    {` · ${scenario.definition.matrix.slots.length}`}
+                  </h3>
+                  {(!runListLoaded || runCursor) && (
+                    <p className="text-muted-foreground text-sm">
+                      {t(
+                        "Load every run-ledger page before creating a slot-bound ledger.",
+                        "创建槽位台账前，请加载完全部运行台账分页。",
+                      )}
+                    </p>
+                  )}
+                  <ul className="divide-y border-y">
+                    {scenario.definition.matrix.slots.map((slot) => {
+                      const existingRun = runRows.find(
+                        (run) =>
+                          run.scenario_id === scenario.id &&
+                          run.matrix_slot_id === slot.slot_id,
+                      );
+                      return (
+                        <li
+                          key={slot.slot_id}
+                          className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <p>
+                              {t("Step", "阶梯")} {slot.step + 1} ·{" "}
+                              {t("Concurrency", "并发")} {slot.concurrency} ·{" "}
+                              {t("Repeat", "重复")} {slot.repeat + 1}
+                            </p>
+                            <code className="block text-xs break-all">
+                              {slot.slot_id}
+                            </code>
+                            <p className="text-muted-foreground text-xs">
+                              {existingRun
+                                ? `${t("Run", "运行")}: ${existingRun.id} · ${existingRun.status}`
+                                : runListLoaded && !runCursor
+                                  ? t("No run ledger", "无运行台账")
+                                  : t(
+                                      "Ledger status not fully loaded",
+                                      "台账状态尚未完整加载",
+                                    )}
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={
+                              Boolean(busy) ||
+                              scenarioWriteUncertain ||
+                              Boolean(
+                                existingRun && runListLoaded && !runCursor,
+                              )
+                            }
+                            onClick={() => {
+                              setMatrixSlotId(slot.slot_id);
+                              setRunConfirmed(false);
+                              setCreatedRun(null);
+                            }}
+                          >
+                            {matrixSlotId === slot.slot_id
+                              ? t("Selected exact slot", "已选精确槽位")
+                              : t("Use exact slot", "使用精确槽位")}
+                          </Button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}{" "}
+              {scenario.definition.matrix && (
+                <p className="text-sm">
+                  {matrixSlotId
+                    ? `${t("Selected exact slot", "已选精确槽位")}: ${matrixSlotId}`
+                    : t(
+                        "Select one exact matrix slot.",
+                        "请选择一个精确矩阵槽位。",
+                      )}
+                </p>
+              )}
               <p className="text-muted-foreground text-sm">
                 {t(
                   "Ledger only. It does not start a Worker or dispatch requests.",
