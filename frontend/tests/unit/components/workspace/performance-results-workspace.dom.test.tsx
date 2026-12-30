@@ -14,6 +14,8 @@ const mocks = rs.hoisted(() => ({
   run: rs.fn(),
   metrics: rs.fn(),
   metricSnapshots: rs.fn(),
+  matrixProjection: rs.fn(),
+  selectMatrixRevision: rs.fn(),
   saveMetricSnapshot: rs.fn(),
   admit: rs.fn(),
   cancel: rs.fn(),
@@ -45,6 +47,8 @@ rs.mock("@/core/evaluation/performance-results-api", () => ({
   getPerformanceRun: mocks.run,
   getPerformanceMetrics: mocks.metrics,
   listPerformanceMetricsRevisions: mocks.metricSnapshots,
+  getPerformanceMatrixProjection: mocks.matrixProjection,
+  selectPerformanceMatrixRevision: mocks.selectMatrixRevision,
   createPerformanceMetricsRevision: mocks.saveMetricSnapshot,
   admitPerformanceRun: mocks.admit,
   requestPerformanceRunCancel: mocks.cancel,
@@ -147,6 +151,16 @@ beforeEach(() => {
     metrics: performanceRun.metrics,
   });
   mocks.metricSnapshots.mockResolvedValue({ revisions: [] });
+  mocks.matrixProjection.mockResolvedValue({
+    scenario_id: "scenario-1",
+    scenario_hash: "a".repeat(64),
+    matrix_id: "b".repeat(64),
+    matrix_hash: "c".repeat(64),
+    slot_count: 0,
+    selected_count: 0,
+    slots: [],
+  });
+  mocks.selectMatrixRevision.mockResolvedValue({});
   mocks.admit.mockResolvedValue({ ...performanceRun, status: "running" });
   mocks.cancel.mockResolvedValue({
     ...performanceRun,
@@ -616,4 +630,196 @@ it("clears the response loading state when closing details during evidence acces
   ).toBeNull();
   expect(screen.queryByLabelText("Loading")).toBeNull();
   resolveEvidence?.(new TextEncoder().encode("private"));
+});
+
+it("keeps every frozen matrix slot and selects only an explicitly confirmed revision", async () => {
+  const slotId = "a".repeat(64);
+  const revisionId = "b".repeat(64);
+  const firstProjection = {
+    scenario_id: "scenario-1",
+    scenario_hash: "c".repeat(64),
+    matrix_id: "d".repeat(64),
+    matrix_hash: "e".repeat(64),
+    slot_count: 2,
+    selected_count: 0,
+    slots: [
+      {
+        slot_id: slotId,
+        step: 0,
+        concurrency: 1,
+        repeat: 0,
+        status: "revision_not_selected",
+        run: {
+          id: "run-1",
+          status: "completed",
+          profile_hash: "f".repeat(64),
+          manifest_hash: "1".repeat(64),
+          population_count: 4,
+        },
+        selection: null,
+      },
+      {
+        slot_id: "2".repeat(64),
+        step: 1,
+        concurrency: 2,
+        repeat: 0,
+        status: "missing_run",
+        run: null,
+        selection: null,
+      },
+    ],
+  };
+  const selectedProjection = {
+    ...firstProjection,
+    selected_count: 1,
+    slots: [
+      {
+        ...firstProjection.slots[0]!,
+        status: "selected_synthetic_only",
+        selection: {
+          metrics_revision_id: revisionId,
+          selected_by: "reviewer",
+          selected_at: "2026-12-30T00:00:00Z",
+          applicability: "synthetic_only",
+          status_counts: { succeeded: 4 },
+          metrics: null,
+          population_sha256: "3".repeat(64),
+          snapshot_sha256: "4".repeat(64),
+        },
+      },
+      firstProjection.slots[1]!,
+    ],
+  };
+  mocks.matrixProjection
+    .mockResolvedValueOnce(firstProjection)
+    .mockResolvedValueOnce(selectedProjection);
+  mocks.metricSnapshots.mockResolvedValueOnce({
+    revisions: [{ id: revisionId, applicability: "synthetic_only" }],
+  });
+
+  render(<PerformanceResultsWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "Load projects" }));
+  await screen.findByRole("option", { name: "Project One" });
+  fireEvent.change(screen.getByRole("combobox", { name: "Project" }), {
+    target: { value: "project-1" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load performance runs" }),
+  );
+  await screen.findByRole("button", { name: /run-1/ });
+  expect(mocks.matrixProjection).not.toHaveBeenCalled();
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Matrix scenario" }), {
+    target: { value: "scenario-1" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load matrix projection" }),
+  );
+  await screen.findByText("No run");
+  expect(screen.getByText(/Frozen slots/).textContent).toContain("2");
+  expect(mocks.matrixProjection).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole("button", { name: "Load run revisions" }));
+  const revisionSelect = await screen.findByRole("combobox", {
+    name: "Revision for slot 1-1",
+  });
+  expect(revisionSelect).toHaveProperty("value", "");
+  expect(mocks.selectMatrixRevision).not.toHaveBeenCalled();
+  fireEvent.change(revisionSelect, { target: { value: revisionId } });
+  const selectButton = screen.getByRole("button", { name: "Select revision" });
+  expect(selectButton).toHaveProperty("disabled", true);
+  fireEvent.click(
+    screen.getByLabelText("I confirm this exact slot, run, and revision"),
+  );
+  fireEvent.click(selectButton);
+
+  await screen.findByText(/selected_synthetic_only/);
+  expect(screen.getByText("Not a target measurement")).toBeTruthy();
+  expect(mocks.selectMatrixRevision).toHaveBeenCalledTimes(1);
+  expect(mocks.selectMatrixRevision).toHaveBeenCalledWith(
+    "project-1",
+    "scenario-1",
+    {
+      slot_id: slotId,
+      run_id: "run-1",
+      metrics_revision_id: revisionId,
+      confirmed: true,
+    },
+  );
+  expect(mocks.matrixProjection).toHaveBeenCalledTimes(2);
+});
+
+it("blocks a second selection POST until the user explicitly reconciles an uncertain write", async () => {
+  const slotId = "5".repeat(64);
+  const revisionId = "6".repeat(64);
+  mocks.matrixProjection.mockResolvedValue({
+    scenario_id: "scenario-1",
+    scenario_hash: "a".repeat(64),
+    matrix_id: "b".repeat(64),
+    matrix_hash: "c".repeat(64),
+    slot_count: 1,
+    selected_count: 0,
+    slots: [
+      {
+        slot_id: slotId,
+        step: 0,
+        concurrency: 1,
+        repeat: 0,
+        status: "revision_not_selected",
+        run: {
+          id: "run-1",
+          status: "completed",
+          profile_hash: "d".repeat(64),
+          manifest_hash: "e".repeat(64),
+          population_count: 4,
+        },
+        selection: null,
+      },
+    ],
+  });
+  mocks.metricSnapshots.mockResolvedValue({
+    revisions: [{ id: revisionId, applicability: "available" }],
+  });
+  mocks.selectMatrixRevision.mockRejectedValueOnce(
+    new Error("network timeout"),
+  );
+
+  render(<PerformanceResultsWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "Load projects" }));
+  await screen.findByRole("option", { name: "Project One" });
+  fireEvent.change(screen.getByRole("combobox", { name: "Project" }), {
+    target: { value: "project-1" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load performance runs" }),
+  );
+  await screen.findByRole("button", { name: /run-1/ });
+  fireEvent.change(screen.getByRole("combobox", { name: "Matrix scenario" }), {
+    target: { value: "scenario-1" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load matrix projection" }),
+  );
+  await screen.findByText("revision_not_selected");
+  fireEvent.click(screen.getByRole("button", { name: "Load run revisions" }));
+  const revisionSelect = await screen.findByRole("combobox", {
+    name: "Revision for slot 1-1",
+  });
+  fireEvent.change(revisionSelect, { target: { value: revisionId } });
+  fireEvent.click(
+    screen.getByLabelText("I confirm this exact slot, run, and revision"),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Select revision" }));
+  await screen.findByRole("alert");
+  expect(mocks.selectMatrixRevision).toHaveBeenCalledTimes(1);
+  expect(
+    screen.getByRole("button", { name: "Reconcile projection" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("combobox", { name: "Matrix scenario" }),
+  ).toHaveProperty("disabled", true);
+
+  fireEvent.click(screen.getByRole("button", { name: "Reconcile projection" }));
+  await waitFor(() => expect(mocks.matrixProjection).toHaveBeenCalledTimes(2));
+  expect(mocks.selectMatrixRevision).toHaveBeenCalledTimes(1);
 });

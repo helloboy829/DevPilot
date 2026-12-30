@@ -8,10 +8,12 @@ import {
   createPerformanceEvidenceAccess,
   createPerformanceRun,
   createPerformanceScenario,
+  getPerformanceMatrixProjection,
   getPerformanceMetrics,
   listPerformanceDispatches,
   listPerformanceRuns,
   listPerformanceScenarios,
+  selectPerformanceMatrixRevision,
   readPerformanceEvidence,
 } from "@/core/evaluation/performance-results-api";
 
@@ -111,6 +113,66 @@ it("loads the versioned metrics projection independently from run metadata", asy
     method: "GET",
     cache: "no-store",
   });
+});
+
+it("loads matrix projection only through the exact encoded scenario path", async () => {
+  mockedFetch.mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        scenario_id: "scenario/1",
+        scenario_hash: "a".repeat(64),
+        matrix_id: "b".repeat(64),
+        matrix_hash: "c".repeat(64),
+        slot_count: 1,
+        selected_count: 0,
+        slots: [],
+      }),
+      { headers: { "Content-Type": "application/json" } },
+    ),
+  );
+  await getPerformanceMatrixProjection("p/1", "scenario/1");
+  expect(mockedFetch.mock.calls[0]).toEqual([
+    "/backend/api/evaluation/projects/p%2F1/performance-scenarios/scenario%2F1/matrix-projection",
+    { method: "GET", cache: "no-store", headers: undefined },
+  ]);
+});
+
+it("posts only the explicitly confirmed frozen slot, run, and revision", async () => {
+  mockedFetch.mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        project_id: "p/1",
+        scenario_id: "scenario/1",
+        matrix_slot_id: "a".repeat(64),
+        run_id: "b".repeat(32),
+        metrics_revision_id: "c".repeat(64),
+        selected_by: "reviewer",
+        selected_at: "2026-12-30T00:00:00Z",
+      }),
+      { headers: { "Content-Type": "application/json" } },
+    ),
+  );
+  await selectPerformanceMatrixRevision("p/1", "scenario/1", {
+    slot_id: "a".repeat(64),
+    run_id: "b".repeat(32),
+    metrics_revision_id: "c".repeat(64),
+    confirmed: true,
+  });
+  expect(mockedFetch.mock.calls[0]).toEqual([
+    "/backend/api/evaluation/projects/p%2F1/performance-scenarios/scenario%2F1/matrix-selections",
+    {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        slot_id: "a".repeat(64),
+        run_id: "b".repeat(32),
+        metrics_revision_id: "c".repeat(64),
+        confirmed: true,
+      }),
+    },
+  ]);
+  expect(mockedFetch).toHaveBeenCalledTimes(1);
 });
 
 it("lists component performance scenarios without caching", async () => {
