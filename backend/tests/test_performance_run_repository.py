@@ -189,6 +189,69 @@ async def test_concurrent_matrix_slot_binding_has_one_atomic_winner(prepared):
     assert audit_actions == ["run_created"]
 
 
+async def _matrix_revision(runs, project_id, scenario, slot, *, synthetic=False):
+    run = await runs.create_run("owner", project_id, scenario["id"], scenario["definition_hash"], confirmed=True, matrix_slot_id=slot["slot_id"])
+    if synthetic:
+        await runs.admit_run("owner", project_id, run["id"], confirmed=True)
+        await runs.mark_synthetic_execution("owner", project_id, run["id"])
+    tickets = [await runs.acknowledge_dispatch("owner", project_id, run["id"], ordinal, send_started_ns=100 + ordinal) for ordinal in range(run["population_count"])]
+    await runs.close_measurement_window("owner", project_id, run["id"], window_end_ns=200)
+    for ordinal, ticket in enumerate(tickets):
+        await runs.record_observation("owner", project_id, ticket, state="succeeded", finished_ns=300 + ordinal, elapsed_ms=0.1)
+    revision = await runs.create_metrics_revision("owner", project_id, run["id"], actor="reviewer", confirmed=True)
+    return run, revision
+
+
+@pytest.mark.asyncio
+async def test_matrix_selection_binds_exact_run_revision_and_rejects_mismatches(prepared):
+    repo, project_id, scenario = await make_scenario(prepared, concurrency_steps=[1, 2], repeats=1)
+    runs = PerformanceRunRepository(repo.sf)
+    slots = scenario["definition"]["matrix"]["slots"]
+    first_run, first_revision = await _matrix_revision(runs, project_id, scenario, slots[0])
+    second_run, second_revision = await _matrix_revision(runs, project_id, scenario, slots[1])
+    selected = await runs.select_matrix_slot_revision("owner", project_id, scenario["id"], slots[0]["slot_id"], first_run["id"], first_revision["id"], actor="reviewer", confirmed=True)
+    assert selected["run_id"] == first_run["id"]
+    assert selected["metrics_revision_id"] == first_revision["id"]
+    with pytest.raises(Conflict):
+        await runs.select_matrix_slot_revision("owner", project_id, scenario["id"], slots[0]["slot_id"], second_run["id"], second_revision["id"], actor="reviewer", confirmed=True)
+    with pytest.raises(Conflict):
+        await runs.select_matrix_slot_revision("owner", project_id, scenario["id"], "f" * 64, first_run["id"], first_revision["id"], actor="reviewer", confirmed=True)
+    with pytest.raises(NotFound):
+        await runs.select_matrix_slot_revision("owner", project_id, scenario["id"], slots[0]["slot_id"], first_run["id"], second_revision["id"], actor="reviewer", confirmed=True)
+    with pytest.raises(NotFound):
+        await runs.select_matrix_slot_revision("owner", project_id, scenario["id"], slots[0]["slot_id"], first_run["id"], "e" * 64, actor="reviewer", confirmed=True)
+
+
+@pytest.mark.asyncio
+async def test_matrix_projection_keeps_frozen_slot_denominator_and_unavailable_revision(prepared):
+    repo, project_id, scenario = await make_scenario(prepared, profile_overrides={"max_in_flight": 4}, concurrency_steps=[1, 2, 4], repeats=1)
+    runs = PerformanceRunRepository(repo.sf)
+    slots = scenario["definition"]["matrix"]["slots"]
+    run, revision = await _matrix_revision(runs, project_id, scenario, slots[0], synthetic=True)
+    await runs.select_matrix_slot_revision("owner", project_id, scenario["id"], slots[0]["slot_id"], run["id"], revision["id"], actor="reviewer", confirmed=True)
+    projection = await runs.get_matrix_projection("owner", project_id, scenario["id"])
+    assert projection["slot_count"] == len(slots) == 3
+    projected = {item["slot_id"]: item for item in projection["slots"]}
+    assert set(projected) == {slot["slot_id"] for slot in slots}
+    assert projected[slots[0]["slot_id"]]["status"] == "selected_synthetic_only"
+    assert projected[slots[0]["slot_id"]]["selection"]["metrics_revision_id"] == revision["id"]
+    assert projected[slots[0]["slot_id"]]["selection"]["applicability"] == "synthetic_only"
+    assert projected[slots[1]["slot_id"]]["status"] == "missing_run"
+    assert projected[slots[2]["slot_id"]]["status"] == "missing_run"
+
+
+@pytest.mark.asyncio
+async def test_matrix_selection_and_projection_are_owner_scoped(prepared):
+    repo, project_id, scenario = await make_scenario(prepared, concurrency_steps=[1, 2], repeats=1)
+    runs = PerformanceRunRepository(repo.sf)
+    slot = scenario["definition"]["matrix"]["slots"][0]
+    run, revision = await _matrix_revision(runs, project_id, scenario, slot)
+    with pytest.raises(NotFound):
+        await runs.select_matrix_slot_revision("another-owner", project_id, scenario["id"], slot["slot_id"], run["id"], revision["id"], actor="reviewer", confirmed=True)
+    with pytest.raises(NotFound):
+        await runs.get_matrix_projection("another-owner", project_id, scenario["id"])
+
+
 @pytest.mark.asyncio
 async def test_list_dispatches_filters_before_paging(prepared):
     repo, project_id, scenario = await make_scenario(prepared)

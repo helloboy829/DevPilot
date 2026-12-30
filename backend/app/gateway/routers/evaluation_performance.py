@@ -7,7 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.evaluation.performance_metrics import build_metrics_envelope
 from app.evaluation.performance_run_repository import PerformanceRunRepository
 from app.evaluation.performance_scenario_repository import PerformanceScenarioRepository
-from app.evaluation.performance_scenarios import PerformanceMetricsRevisionCreate, PerformanceRunAdmission, PerformanceRunCreate, PerformanceScenarioCreate
+from app.evaluation.performance_scenarios import PerformanceMatrixSelectionCreate, PerformanceMetricsRevisionCreate, PerformanceRunAdmission, PerformanceRunCreate, PerformanceScenarioCreate
 from app.evaluation.qa_evidence import EvidenceAccessCreate
 from app.evaluation.repository import Conflict, NotFound
 from app.evaluation.request_protection import RequestProtectionError
@@ -60,6 +60,37 @@ async def list_performance_scenarios(project_id: str, component_id: str, request
 async def get_performance_scenario(project_id: str, scenario_id: str, request: Request):
     owner, repository = await _context(request)
     return await _result(_repo(repository).get(owner, project_id, scenario_id))
+
+
+@router.post("/{project_id}/performance-scenarios/{scenario_id}/matrix-selections")
+@require_permission("evaluation_projects", "write")
+@require_permission("evaluation_projects", "review")
+async def select_performance_matrix_revision(project_id: str, scenario_id: str, payload: PerformanceMatrixSelectionCreate, request: Request):
+    owner, repository = await _context(request)
+    _require_human(request)
+    actor = str(request.state.auth.user.id)
+    selection = await _result(
+        _run_repo(repository).select_matrix_slot_revision(
+            owner,
+            project_id,
+            scenario_id,
+            payload.slot_id,
+            payload.run_id,
+            payload.metrics_revision_id,
+            actor=actor,
+            confirmed=payload.confirmed,
+        )
+    )
+    return JSONResponse(selection, headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/{project_id}/performance-scenarios/{scenario_id}/matrix-projection")
+@require_permission("evaluation_projects", "read")
+async def get_performance_matrix_projection(project_id: str, scenario_id: str, request: Request):
+    owner, repository = await _context(request)
+    _require_human(request)
+    projection = await _result(_run_repo(repository).get_matrix_projection(owner, project_id, scenario_id))
+    return JSONResponse(projection, headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/{project_id}/performance-runs")

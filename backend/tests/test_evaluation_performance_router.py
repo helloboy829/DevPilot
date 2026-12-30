@@ -68,6 +68,18 @@ async def test_scenario_api_requires_confirmation_and_only_freezes_definition(ap
     assert run.status_code == 200, run.text
     assert run.json()["matrix_slot_id"] == run_payload["matrix_slot_id"]
     assert run.json()["status"] == "created"
+    projection = await client.get(base + "/performance-scenarios/" + response.json()["id"] + "/matrix-projection")
+    assert projection.status_code == 200
+    assert "no-store" in projection.headers["cache-control"]
+    assert projection.json()["slot_count"] == 4
+    projected_slots = {slot["slot_id"]: slot for slot in projection.json()["slots"]}
+    assert projected_slots[run_payload["matrix_slot_id"]]["status"] == "revision_not_selected"
+    assert sum(slot["status"] == "missing_run" for slot in projection.json()["slots"]) == 3
+    selection = await client.post(
+        base + "/performance-scenarios/" + response.json()["id"] + "/matrix-selections",
+        json={"slot_id": run_payload["matrix_slot_id"], "run_id": run_payload["run_id"], "metrics_revision_id": "e" * 64, "confirmed": True},
+    )
+    assert selection.status_code == 409
     invalid_slot = await client.post(base + "/performance-runs", json={**run_payload, "run_id": "b" * 32, "matrix_slot_id": "f" * 64})
     assert invalid_slot.status_code == 409
     assert "SYNTHETIC" not in response.text and "expected" not in response.text
