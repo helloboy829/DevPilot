@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from devpilot.qa_json_binding import QAJSONBinding
 from sqlalchemy import case, func, insert, null, or_, select, update
+from sqlalchemy.exc import IntegrityError
 
 from app.evaluation import tables as t
 from app.evaluation.datasets import QASample, dataset_hash
@@ -95,6 +96,33 @@ def _hash_or_none(value):
     return value
 
 
+def _scenario_run_definition(definition, matrix_slot_id):
+    if matrix_slot_id is None:
+        if "matrix" in definition:
+            raise ValueError
+        profile = PerformanceProfile.model_validate(definition["profile"])
+        manifest = definition["manifest"]
+    else:
+        matrix = definition["matrix"]
+        slot = next(item for item in matrix["slots"] if item["slot_id"] == matrix_slot_id)
+        profile = PerformanceProfile.model_validate(matrix["profiles"][slot["step"]])
+        if fingerprint(profile.model_dump(mode="json")) != slot["profile_hash"]:
+            raise ValueError
+        manifest = build_case_manifest(
+            definition["case_order"],
+            warmup_count=profile.warmup_request_count,
+            measured_count=profile.measured_request_count,
+        )
+    expected_manifest = build_case_manifest(
+        definition["case_order"],
+        warmup_count=profile.warmup_request_count,
+        measured_count=profile.measured_request_count,
+    )
+    if manifest != expected_manifest:
+        raise ValueError
+    return profile, manifest
+
+
 class PerformanceRunRepository(EvaluationRepository):
     _MAX_RUN_POPULATION = 11_000
     _MAX_CAPTURED_RESPONSE_BYTES = 1_048_576
@@ -151,12 +179,14 @@ class PerformanceRunRepository(EvaluationRepository):
             raise Conflict
         return status, body, scope, digest, observed, content_type, content_encoding
 
-    async def create_run(self, owner, project_id, scenario_id, expected_scenario_hash, *, confirmed, run_id=None):
+    async def create_run(self, owner, project_id, scenario_id, expected_scenario_hash, *, confirmed, run_id=None, matrix_slot_id=None):
         if confirmed is not True or type(expected_scenario_hash) is not str or len(expected_scenario_hash) != 64:
             raise Conflict
         if run_id is None:
             run_id = uuid4().hex
         elif type(run_id) is not str or len(run_id) != 32 or any(char not in "0123456789abcdef" for char in run_id):
+            raise Conflict
+        if matrix_slot_id is not None and (type(matrix_slot_id) is not str or len(matrix_slot_id) != 64 or any(char not in "0123456789abcdef" for char in matrix_slot_id)):
             raise Conflict
         created_at = now()
         async with self.sf.begin() as session:
@@ -209,16 +239,10 @@ class PerformanceRunRepository(EvaluationRepository):
                 if resolved is None or list(resolved["input_sample_ids"]) != definition.get("case_order"):
                     raise Conflict
             try:
-                profile = PerformanceProfile.model_validate(definition["profile"])
-                manifest = definition["manifest"]
-                expected_manifest = build_case_manifest(
-                    definition["case_order"],
-                    warmup_count=profile.warmup_request_count,
-                    measured_count=profile.measured_request_count,
-                )
-                if manifest != expected_manifest or not 1 <= len(manifest) <= self._MAX_RUN_POPULATION:
+                profile, manifest = _scenario_run_definition(definition, matrix_slot_id)
+                if not 1 <= len(manifest) <= self._MAX_RUN_POPULATION:
                     raise ValueError
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, StopIteration, TypeError, ValueError):
                 raise Conflict from None
             profile_hash = fingerprint(profile.model_dump(mode="json"))
             manifest_hash = fingerprint(manifest)
@@ -226,6 +250,7 @@ class PerformanceRunRepository(EvaluationRepository):
                 "id": run_id,
                 "project_id": project_id,
                 "scenario_id": scenario_id,
+                "matrix_slot_id": matrix_slot_id,
                 "owner_id": owner,
                 "scenario_hash": scenario["definition_hash"],
                 "profile_hash": profile_hash,
@@ -237,7 +262,12 @@ class PerformanceRunRepository(EvaluationRepository):
                 "created_at": created_at,
                 "finished_at": None,
             }
-            await session.execute(insert(t.performance_runs).values(**row))
+            try:
+                await session.execute(insert(t.performance_runs).values(**row))
+            except IntegrityError:
+                if matrix_slot_id is not None:
+                    raise Conflict from None
+                raise
             dispatches = [
                 {
                     "id": uuid4().hex,
@@ -260,7 +290,7 @@ class PerformanceRunRepository(EvaluationRepository):
                 run_id,
                 owner,
                 "run_created",
-                {"scenario_hash": row["scenario_hash"], "manifest_hash": manifest_hash, "population_count": len(manifest)},
+                {"scenario_hash": row["scenario_hash"], "manifest_hash": manifest_hash, "population_count": len(manifest), "matrix_slot_id": matrix_slot_id},
             )
         return await self.get_run(owner, project_id, run_id)
 
@@ -294,8 +324,7 @@ class PerformanceRunRepository(EvaluationRepository):
                     raise Conflict
                 definition = scenario["definition"]
                 try:
-                    profile = PerformanceProfile.model_validate(definition["profile"])
-                    manifest = definition["manifest"]
+                    profile, manifest = _scenario_run_definition(definition, run["matrix_slot_id"])
                     expected_manifest = build_case_manifest(
                         definition["case_order"],
                         warmup_count=profile.warmup_request_count,
@@ -303,7 +332,7 @@ class PerformanceRunRepository(EvaluationRepository):
                     )
                     if manifest != expected_manifest or len(manifest) != run["population_count"] or fingerprint(profile.model_dump(mode="json")) != run["profile_hash"] or fingerprint(manifest) != run["manifest_hash"]:
                         raise ValueError
-                except (KeyError, TypeError, ValueError):
+                except (KeyError, StopIteration, TypeError, ValueError):
                     raise Conflict from None
                 await session.execute(
                     update(t.performance_runs)
@@ -380,8 +409,7 @@ class PerformanceRunRepository(EvaluationRepository):
                 if not hmac.compare_digest(scenario["definition_hash"], run["scenario_hash"]):
                     raise ValueError
                 definition = scenario["definition"]
-                profile = PerformanceProfile.model_validate(definition["profile"])
-                manifest = definition["manifest"]
+                profile, manifest = _scenario_run_definition(definition, run["matrix_slot_id"])
                 expected_manifest = build_case_manifest(
                     definition["case_order"],
                     warmup_count=profile.warmup_request_count,
@@ -506,7 +534,7 @@ class PerformanceRunRepository(EvaluationRepository):
                         manifest,
                         profile,
                     )
-            except (KeyError, TypeError, ValueError, Conflict, RequestProtectionError):
+            except (KeyError, StopIteration, TypeError, ValueError, Conflict, RequestProtectionError):
                 raise ExecutionSnapshotInvalid from None
             return {
                 "run_id": run_id,

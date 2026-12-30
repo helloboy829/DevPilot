@@ -43,10 +43,33 @@ async def test_scenario_api_requires_confirmation_and_only_freezes_definition(ap
     invalid = await client.post(scenarios_path, json=body)
     assert invalid.status_code == 422, (scenarios_path, invalid.text)
     body["confirmed"] = True
+    body["profile"]["max_in_flight"] = 4
+    body["concurrency_steps"] = [1, 2]
+    body["repeats"] = 2
+    invalid_matrix = await client.post(scenarios_path, json={**body, "concurrency_steps": [-1, 2]})
+    assert invalid_matrix.status_code == 422
     response = await client.post(scenarios_path, json=body)
     assert response.status_code == 200
     assert "no-store" in response.headers["cache-control"]
     assert response.json()["definition"]["scope"] == "frozen_definition_only"
+    assert len(response.json()["definition"]["matrix"]["slots"]) == 4
+    assert response.json()["definition"]["matrix"]["planned_request_count_total"] == 12
+    runs = await client.get(base + "/performance-runs")
+    assert runs.status_code == 200 and runs.json()["total"] == 0
+    matrix = response.json()["definition"]["matrix"]
+    run_payload = {
+        "run_id": "a" * 32,
+        "scenario_id": response.json()["id"],
+        "scenario_hash": response.json()["definition_hash"],
+        "matrix_slot_id": matrix["slots"][0]["slot_id"],
+        "confirmed": True,
+    }
+    run = await client.post(base + "/performance-runs", json=run_payload)
+    assert run.status_code == 200, run.text
+    assert run.json()["matrix_slot_id"] == run_payload["matrix_slot_id"]
+    assert run.json()["status"] == "created"
+    invalid_slot = await client.post(base + "/performance-runs", json={**run_payload, "run_id": "b" * 32, "matrix_slot_id": "f" * 64})
+    assert invalid_slot.status_code == 409
     assert "SYNTHETIC" not in response.text and "expected" not in response.text
     assert (await client.get(scenarios_path)).json()["scenarios"] == [response.json()]
     assert (await client.get(base + "/performance-scenarios/" + response.json()["id"])).json() == response.json()

@@ -5,7 +5,11 @@ All notable changes to DeerFlow are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [Unreleased] - 2026-12-25
+
+### Added
+
+- **performance:** Freeze bounded concurrency matrices and bind runs to exact immutable repeat slots with database uniqueness and rebind protection. Slot run creation remains separate from admission and dispatch.
 
 This section accumulates work toward the **2.1.0** milestone
 ([milestone 2](https://github.com/bytedance/deer-flow/milestone/2)).

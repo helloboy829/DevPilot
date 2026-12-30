@@ -45,7 +45,7 @@ async def _result(awaitable):
 async def create_performance_scenario(project_id: str, component_id: str, payload: PerformanceScenarioCreate, request: Request):
     owner, repository = await _context(request)
     _require_human(request)
-    return await _result(_repo(repository).create(owner, project_id, component_id, payload.plan_id, payload.profile))
+    return await _result(_repo(repository).create(owner, project_id, component_id, payload.plan_id, payload.profile, concurrency_steps=payload.concurrency_steps, repeats=payload.repeats))
 
 
 @router.get("/{project_id}/components/{component_id}/performance-scenarios")
@@ -76,6 +76,7 @@ async def create_performance_run(project_id: str, payload: PerformanceRunCreate,
             payload.scenario_hash,
             confirmed=payload.confirmed,
             run_id=payload.run_id,
+            matrix_slot_id=payload.matrix_slot_id,
         )
     except NotFound:
         raise HTTPException(404, "Project or performance scenario not found") from None

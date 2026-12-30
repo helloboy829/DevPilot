@@ -7,7 +7,7 @@ from sqlalchemy import insert, select
 
 from app.evaluation import tables as t
 from app.evaluation.datasets import QASample, dataset_hash
-from app.evaluation.performance_scenarios import PerformanceProfile, build_case_manifest
+from app.evaluation.performance_scenarios import PerformanceProfile, build_case_manifest, build_scenario_matrix
 from app.evaluation.plan_repository import PlanRepository
 from app.evaluation.plan_snapshots import resolve_plan_snapshots
 from app.evaluation.registry import fingerprint
@@ -15,7 +15,7 @@ from app.evaluation.repository import Conflict, EvaluationRepository, NotFound, 
 
 
 class PerformanceScenarioRepository(EvaluationRepository):
-    async def create(self, owner, project_id, component_id, plan_id, profile: PerformanceProfile):
+    async def create(self, owner, project_id, component_id, plan_id, profile: PerformanceProfile, *, concurrency_steps=None, repeats=None):
         async with self.sf.begin() as session:
             await self._project(session, owner, project_id)
             linked = (await session.execute(select(t.project_components.c.id).where(t.project_components.c.project_id == project_id, t.project_components.c.id == component_id))).first()
@@ -90,6 +90,11 @@ class PerformanceScenarioRepository(EvaluationRepository):
                 "profile": profile.model_dump(mode="json"),
                 "manifest": manifest,
             }
+            if concurrency_steps is not None or repeats is not None:
+                try:
+                    scenario["matrix"] = build_scenario_matrix(fingerprint(scenario), profile, concurrency_steps=concurrency_steps, repeats=repeats)
+                except (TypeError, ValueError):
+                    raise Conflict from None
             row = {
                 "id": uuid4().hex,
                 "project_id": project_id,
@@ -118,6 +123,17 @@ class PerformanceScenarioRepository(EvaluationRepository):
             expected_manifest = build_case_manifest(case_order, warmup_count=profile.warmup_request_count, measured_count=profile.measured_request_count)
             if definition["manifest"] != expected_manifest:
                 raise ValueError
+            if "matrix" in definition:
+                base_definition = {key: value for key, value in definition.items() if key != "matrix"}
+                matrix = definition["matrix"]
+                expected_matrix = build_scenario_matrix(
+                    fingerprint(base_definition),
+                    profile,
+                    concurrency_steps=[item["concurrency"] for item in matrix["steps"]],
+                    repeats=matrix["repeats"],
+                )
+                if matrix != expected_matrix:
+                    raise ValueError
             if definition["project_id"] != row["project_id"] or definition["component_id"] != row["component_id"] or definition["plan_id"] != row["plan_id"]:
                 raise ValueError
             return dict(row)

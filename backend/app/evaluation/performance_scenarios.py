@@ -5,9 +5,10 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, StrictInt, field_validator, model_validator
 
 from app.evaluation.datasets import StrictDTO
+from app.evaluation.registry import fingerprint
 
 _CASE_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 
@@ -73,10 +74,95 @@ def build_case_manifest(case_ids: list[str] | tuple[str, ...], *, warmup_count: 
     return entries
 
 
+_MAX_MATRIX_STEPS = 16
+_MAX_MATRIX_REPEATS = 100
+_MAX_MATRIX_SLOTS = _MAX_MATRIX_STEPS * _MAX_MATRIX_REPEATS
+_MAX_MATRIX_REQUESTS = 100_000
+_MAX_MATRIX_BYTES = 1_000_000_000
+
+
+def build_scenario_matrix(base_scenario_hash: str, base_profile: PerformanceProfile, *, concurrency_steps: list[int] | tuple[int, ...], repeats: int) -> dict:
+    """Freeze a bounded concurrency matrix without creating or dispatching runs."""
+    if not isinstance(base_scenario_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", base_scenario_hash):
+        raise ValueError("Invalid base scenario hash")
+    if not isinstance(base_profile, PerformanceProfile):
+        raise ValueError("Invalid base profile")
+    if not isinstance(concurrency_steps, (list, tuple)) or not 2 <= len(concurrency_steps) <= _MAX_MATRIX_STEPS:
+        raise ValueError("Invalid matrix step count")
+    if type(repeats) is not int or not 1 <= repeats <= _MAX_MATRIX_REPEATS:
+        raise ValueError("Invalid matrix repeat count")
+
+    steps = list(concurrency_steps)
+    if any(type(step) is not int or not 1 <= step <= base_profile.max_in_flight for step in steps):
+        raise ValueError("Concurrency steps must fit the frozen in-flight bound")
+    if any(left >= right for left, right in zip(steps, steps[1:])):
+        raise ValueError("Concurrency steps must be strictly increasing")
+    if len(steps) * repeats > _MAX_MATRIX_SLOTS:
+        raise ValueError("Matrix slot budget exceeded")
+
+    profiles = []
+    step_profiles = []
+    for concurrency in steps:
+        profile_data = base_profile.model_dump(mode="json")
+        profile_data["concurrency"] = concurrency
+        profile = PerformanceProfile.model_validate(profile_data).model_dump(mode="json")
+        profiles.append(profile)
+        step_profiles.append({"concurrency": concurrency, "profile_hash": fingerprint(profile)})
+
+    matrix_identity = {
+        "schema": "devpilot-performance-matrix.v1",
+        "base_scenario_hash": base_scenario_hash,
+        "repeats": repeats,
+        "steps": step_profiles,
+    }
+    matrix_id = fingerprint(matrix_identity)
+    slots = []
+    for step_index, step_profile in enumerate(step_profiles):
+        for repeat_index in range(repeats):
+            slot_identity = {
+                "matrix_id": matrix_id,
+                "step": step_index,
+                "concurrency": step_profile["concurrency"],
+                "repeat": repeat_index,
+                "profile_hash": step_profile["profile_hash"],
+            }
+            slots.append({**slot_identity, "slot_id": fingerprint(slot_identity)})
+
+    planned_request_count_total = sum((profile["measured_request_count"] + profile["warmup_request_count"]) * repeats for profile in profiles)
+    max_total_bytes_total = sum(profile["max_total_bytes"] * repeats for profile in profiles)
+    if planned_request_count_total > _MAX_MATRIX_REQUESTS or max_total_bytes_total > _MAX_MATRIX_BYTES:
+        raise ValueError("aggregate matrix budget exceeded")
+
+    definition = {
+        **matrix_identity,
+        "matrix_id": matrix_id,
+        "profiles": profiles,
+        "slots": slots,
+        "planned_request_count_total": planned_request_count_total,
+        "max_total_bytes_total": max_total_bytes_total,
+    }
+    return {**definition, "matrix_hash": fingerprint(definition)}
+
+
 class PerformanceScenarioCreate(StrictDTO):
     plan_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     profile: PerformanceProfile
+    concurrency_steps: list[StrictInt] | None = Field(default=None, min_length=2, max_length=_MAX_MATRIX_STEPS)
+    repeats: StrictInt | None = Field(default=None, ge=1, le=_MAX_MATRIX_REPEATS)
     confirmed: Literal[True]
+
+    @model_validator(mode="after")
+    def matrix_fields_are_paired_and_ordered(self):
+        if (self.concurrency_steps is None) != (self.repeats is None):
+            raise ValueError("Concurrency steps and repeats must be supplied together")
+        if self.concurrency_steps is not None:
+            if any(not 1 <= step <= 64 for step in self.concurrency_steps):
+                raise ValueError("Concurrency steps are out of bounds")
+            if any(left >= right for left, right in zip(self.concurrency_steps, self.concurrency_steps[1:])):
+                raise ValueError("Concurrency steps must be strictly increasing")
+            if self.concurrency_steps[-1] > self.profile.max_in_flight:
+                raise ValueError("Concurrency steps exceed the frozen in-flight bound")
+        return self
 
     @field_validator("confirmed", mode="before")
     @classmethod
@@ -90,6 +176,7 @@ class PerformanceRunCreate(StrictDTO):
     run_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     scenario_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     scenario_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    matrix_slot_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     confirmed: Literal[True]
 
     @field_validator("confirmed", mode="before")
