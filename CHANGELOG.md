@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **performance:** Freeze bounded concurrency matrices and bind runs to exact immutable repeat slots with database uniqueness and rebind protection. Slot run creation remains separate from admission and dispatch.
 - **docs:** Record the pushed PERF-03 matrix slot/run binding SHA and current validation/PR gate without claiming unrun PostgreSQL or GitHub checks.
+- **docs:** Record PERF-03 PR #15 creation and the initial exact-SHA Actions observation; later heads require fresh checks.
 
 This section accumulates work toward the **2.1.0** milestone
 ([milestone 2](https://github.com/bytedance/deer-flow/milestone/2)).
