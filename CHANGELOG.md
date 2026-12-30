@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **performance UI:** Freeze bounded concurrency matrices from paired, validated step/repeat inputs; expose every frozen slot and allow exact slot-bound run-ledger creation only after complete explicit ledger loading. Unknown writes remain fenced to GET-only reconciliation.
 - **performance:** Add explicit immutable matrix slot-to-run/metrics-revision selection and a read-only projection that preserves every frozen slot, including missing runs and non-applicable revisions.
 - **performance UI:** Add explicit matrix projection loading and exact metrics-revision selection to the results workspace, with full slot-denominator display and GET-only reconciliation after uncertain writes.
 - **performance:** Freeze bounded concurrency matrices and bind runs to exact immutable repeat slots with database uniqueness and rebind protection. Slot run creation remains separate from admission and dispatch.

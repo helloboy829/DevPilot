@@ -247,3 +247,55 @@ it("creates a run ledger once with the exact caller-provided run ID", async () =
   ]);
   expect(mockedFetch).toHaveBeenCalledTimes(1);
 });
+
+it("freezes an explicitly bounded concurrency matrix", async () => {
+  const payload = {
+    plan_id: "plan_1",
+    profile: {
+      concurrency: 1,
+      measured_request_count: 4,
+      warmup_request_count: 0,
+      duration_limit_seconds: null,
+      request_timeout_ms: 1000,
+      max_in_flight: 4,
+      wall_time_limit_seconds: 10,
+      drain_limit_seconds: 1,
+      max_request_bytes: 1024,
+      max_response_bytes: 1024,
+      max_total_bytes: 2048,
+    },
+    concurrency_steps: [1, 2, 4],
+    repeats: 3,
+    confirmed: true as const,
+  };
+  mockedFetch.mockResolvedValue(
+    new Response(JSON.stringify({ id: "scenario_1" }), {
+      headers: { "Content-Type": "application/json" },
+    }),
+  );
+  await createPerformanceScenario("p/1", "c/1", payload);
+  expect(mockedFetch.mock.calls[0]?.[1]).toMatchObject({
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+});
+
+it("creates a ledger bound to the caller-selected frozen matrix slot", async () => {
+  const payload = {
+    run_id: "a".repeat(32),
+    scenario_id: "scenario_1",
+    scenario_hash: "b".repeat(64),
+    matrix_slot_id: "c".repeat(64),
+    confirmed: true as const,
+  };
+  mockedFetch.mockResolvedValue(
+    new Response(JSON.stringify({ id: payload.run_id }), {
+      headers: { "Content-Type": "application/json" },
+    }),
+  );
+  await createPerformanceRun("p/1", payload);
+  expect(mockedFetch.mock.calls[0]?.[1]).toMatchObject({
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+});

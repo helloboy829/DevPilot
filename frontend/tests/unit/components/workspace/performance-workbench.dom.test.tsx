@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, expect, it, rs } from "@rstest/core";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 
 const mocks = rs.hoisted(() => ({
   projects: rs.fn(),
@@ -104,6 +110,8 @@ beforeEach(() => {
   mocks.createRun.mockResolvedValue({
     id: "1".repeat(32),
     scenario_id: "scenario-1",
+    scenario_hash: "b".repeat(64),
+    matrix_slot_id: null,
   });
   mocks.listRuns.mockResolvedValue({
     items: [
@@ -228,6 +236,7 @@ it("requires valid profile and fresh consent, revoking consent when profile or s
   expect(
     screen.getByRole("button", { name: "Freeze scenario" }),
   ).toHaveProperty("disabled", true);
+
   fireEvent.change(screen.getByRole("spinbutton", { name: "Max in flight" }), {
     target: { value: "2" },
   });
@@ -287,6 +296,12 @@ it("reconciles an uncertain ledger write by exact ID only and never dispatches",
   fireEvent.click(screen.getByRole("button", { name: "Create run ledger" }));
   await screen.findByRole("button", { name: "Reconcile run ID" });
   const attemptedId = mocks.createRun.mock.calls[0]?.[1].run_id;
+  mocks.getRun.mockResolvedValueOnce({
+    id: attemptedId,
+    scenario_id: "scenario-1",
+    scenario_hash: "b".repeat(64),
+    matrix_slot_id: null,
+  });
   fireEvent.click(screen.getByRole("button", { name: "Reconcile run ID" }));
   await screen.findByText(/reconciled/i);
   expect(mocks.getRun).toHaveBeenCalledTimes(1);
@@ -345,14 +360,247 @@ it("blocks a second scenario POST after an uncertain response until an explicit 
   fireEvent.click(screen.getByRole("checkbox", { name: /confirm freezing/ }));
   fireEvent.click(screen.getByRole("button", { name: "Freeze scenario" }));
   await screen.findByText(/Scenario write outcome is uncertain/);
+  expect(screen.getByRole("combobox", { name: "Project" })).toHaveProperty(
+    "disabled",
+    true,
+  );
   expect(mocks.createScenario).toHaveBeenCalledTimes(1);
   expect(
     screen.getByRole("button", { name: "Freeze scenario" }),
   ).toHaveProperty("disabled", true);
+
   fireEvent.click(
     screen.getByRole("button", { name: "Load plans and scenarios" }),
   );
   await screen.findByRole("option", { name: /perf-v1/ });
   expect(mocks.scenarios).toHaveBeenCalledTimes(2);
   expect(mocks.createScenario).toHaveBeenCalledTimes(1);
+});
+
+it("freezes only a paired, bounded matrix definition", async () => {
+  const matrixScenario = {
+    ...scenario,
+    definition: {
+      ...scenario.definition,
+      matrix: {
+        matrix_id: "c".repeat(64),
+        matrix_hash: "d".repeat(64),
+        repeats: 2,
+        steps: [
+          { concurrency: 2, profile_hash: "e".repeat(64) },
+          { concurrency: 4, profile_hash: "f".repeat(64) },
+        ],
+        profiles: [],
+        slots: [],
+        planned_request_count_total: 48,
+        max_total_bytes_total: 8192,
+      },
+    },
+  };
+  mocks.createScenario.mockResolvedValueOnce(matrixScenario);
+  render(<PerformanceWorkbench />);
+  await loadPlan();
+  fireEvent.change(
+    screen.getByRole("combobox", { name: "Frozen performance plan" }),
+    { target: { value: "plan-1" } },
+  );
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Max in flight" }), {
+    target: { value: "4" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Concurrency steps" }), {
+    target: { value: "2, 2" },
+  });
+  expect(
+    screen.getByRole("button", { name: "Freeze scenario" }),
+  ).toHaveProperty("disabled", true);
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Matrix repeats" }), {
+    target: { value: "2" },
+  });
+  const freeze = screen.getByRole("button", { name: "Freeze scenario" });
+  expect(freeze).toHaveProperty("disabled", true);
+  fireEvent.change(screen.getByRole("textbox", { name: "Concurrency steps" }), {
+    target: { value: "2, 4" },
+  });
+  fireEvent.click(screen.getByRole("checkbox", { name: /confirm freezing/ }));
+  fireEvent.click(freeze);
+  await screen.findByText(/Frozen matrix slots/);
+  expect(mocks.createScenario).toHaveBeenCalledWith(
+    "project-1",
+    "component-1",
+    expect.objectContaining({
+      concurrency_steps: [2, 4],
+      repeats: 2,
+      confirmed: true,
+    }),
+  );
+});
+
+it("keeps empty frozen slots visible and creates a run bound to the exact selected slot", async () => {
+  const slotId = "c".repeat(64);
+  const matrixScenario = {
+    ...scenario,
+    definition: {
+      ...scenario.definition,
+      matrix: {
+        matrix_id: "d".repeat(64),
+        matrix_hash: "e".repeat(64),
+        repeats: 1,
+        steps: [{ concurrency: 2, profile_hash: "f".repeat(64) }],
+        profiles: [],
+        slots: [
+          {
+            slot_id: slotId,
+            step: 0,
+            concurrency: 2,
+            repeat: 0,
+            profile_hash: "1".repeat(64),
+          },
+        ],
+        planned_request_count_total: 12,
+        max_total_bytes_total: 2048,
+      },
+    },
+  };
+  mocks.createScenario.mockResolvedValueOnce(matrixScenario);
+  mocks.listRuns
+    .mockResolvedValueOnce({ items: [], total: 0, next_cursor: "page-2" })
+    .mockResolvedValueOnce({ items: [], total: 0, next_cursor: null });
+  mocks.createRun.mockResolvedValueOnce({
+    id: "1".repeat(32),
+    scenario_id: "scenario-1",
+    scenario_hash: "b".repeat(64),
+    matrix_slot_id: slotId,
+    status: "created",
+  });
+
+  render(<PerformanceWorkbench />);
+  await loadPlan();
+  fireEvent.change(
+    screen.getByRole("combobox", { name: "Frozen performance plan" }),
+    { target: { value: "plan-1" } },
+  );
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Max in flight" }), {
+    target: { value: "2" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Concurrency steps" }), {
+    target: { value: "1, 2" },
+  });
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Matrix repeats" }), {
+    target: { value: "1" },
+  });
+  fireEvent.click(screen.getByRole("checkbox", { name: /confirm freezing/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Freeze scenario" }));
+  await screen.findByText(slotId);
+  expect(screen.getByText(/Ledger status not fully loaded/)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Load run ledgers" }));
+  await screen.findByRole("button", { name: "Load more run ledgers" });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load more run ledgers" }),
+  );
+  await screen.findAllByText(/No run ledger/);
+  fireEvent.click(screen.getByRole("button", { name: "Use exact slot" }));
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: /confirm creating a run ledger/ }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Create run ledger" }));
+  await screen.findByText(/Ledger only/);
+  expect(mocks.createRun).toHaveBeenCalledWith(
+    "project-1",
+    expect.objectContaining({
+      scenario_id: "scenario-1",
+      scenario_hash: "b".repeat(64),
+      matrix_slot_id: slotId,
+      confirmed: true,
+    }),
+  );
+});
+
+it("keeps an uncertain slot write fenced when exact-ID reconciliation returns another slot", async () => {
+  const slotId = "7".repeat(64);
+  const matrixScenario = {
+    ...scenario,
+    definition: {
+      ...scenario.definition,
+      profile: {
+        concurrency: 1,
+        measured_request_count: 12,
+        warmup_request_count: 0,
+        duration_limit_seconds: null,
+        request_timeout_ms: 10_000,
+        max_in_flight: 2,
+        wall_time_limit_seconds: 30,
+        drain_limit_seconds: 10,
+        max_request_bytes: 1024,
+        max_response_bytes: 1024,
+        max_total_bytes: 2048,
+      },
+      matrix: {
+        matrix_id: "8".repeat(64),
+        matrix_hash: "9".repeat(64),
+        repeats: 1,
+        steps: [{ concurrency: 2, profile_hash: "a".repeat(64) }],
+        profiles: [],
+        slots: [
+          {
+            slot_id: slotId,
+            step: 0,
+            concurrency: 2,
+            repeat: 0,
+            profile_hash: "b".repeat(64),
+          },
+        ],
+        planned_request_count_total: 12,
+        max_total_bytes_total: 2048,
+      },
+    },
+  };
+  mocks.scenarios.mockResolvedValueOnce({ scenarios: [matrixScenario] });
+  mocks.listRuns.mockResolvedValueOnce({
+    items: [],
+    total: 0,
+    next_cursor: null,
+  });
+  mocks.createRun.mockRejectedValueOnce(new Error("unknown write"));
+
+  render(<PerformanceWorkbench />);
+  await loadPlan();
+  fireEvent.click(screen.getByRole("button", { name: /scenario-1/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Load run ledgers" }));
+  await screen.findAllByText(/No run ledger/);
+  fireEvent.click(screen.getByRole("button", { name: "Use exact slot" }));
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: /confirm creating a run ledger/ }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Create run ledger" }));
+  await screen.findByRole("button", { name: "Reconcile run ID" });
+  const attemptedId = mocks.createRun.mock.calls[0]?.[1].run_id;
+
+  mocks.getRun.mockResolvedValueOnce({
+    id: attemptedId,
+    scenario_id: "scenario-1",
+    scenario_hash: "b".repeat(64),
+    matrix_slot_id: "c".repeat(64),
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Reconcile run ID" }));
+  await waitFor(() =>
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Reconcile run ID",
+      }).disabled,
+    ).toBe(false),
+  );
+  expect(screen.getByRole("button", { name: "Reconcile run ID" })).toBeTruthy();
+  expect(mocks.createRun).toHaveBeenCalledTimes(1);
+
+  mocks.getRun.mockResolvedValueOnce({
+    id: attemptedId,
+    scenario_id: "scenario-1",
+    scenario_hash: "b".repeat(64),
+    matrix_slot_id: slotId,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Reconcile run ID" }));
+  await screen.findByText(/original run ID was reconciled/i);
+  expect(mocks.getRun).toHaveBeenCalledTimes(2);
+  expect(mocks.createRun).toHaveBeenCalledTimes(1);
 });
