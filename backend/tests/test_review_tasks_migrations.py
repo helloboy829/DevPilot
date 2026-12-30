@@ -67,6 +67,7 @@ AFTER_EVAL_0009 = {
     t.performance_response_artifacts.name,
     t.performance_evidence_access_grants.name,
     t.performance_metric_revisions.name,
+    t.performance_matrix_selections.name,
 }
 AFTER_EVAL_0009.update(DAT02_TABLES | DAT03B_TABLES)
 

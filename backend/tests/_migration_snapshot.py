@@ -22,7 +22,10 @@ DAT03B_TABLES = {
     "evaluation_material_component_archives",
 }
 
-PERFORMANCE_METRIC_TABLES = {"evaluation_performance_metric_revisions"}
+PERFORMANCE_METRIC_TABLES = {
+    "evaluation_performance_metric_revisions",
+    "evaluation_performance_matrix_selections",
+}
 
 
 def snapshot_rows(connection, tables):
