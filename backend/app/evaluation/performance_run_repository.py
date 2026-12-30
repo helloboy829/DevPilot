@@ -1369,6 +1369,250 @@ class PerformanceRunRepository(EvaluationRepository):
                 raise NotFound
             return self._metric_revision_document(dict(row))
 
+    async def select_matrix_slot_revision(self, owner, project_id, scenario_id, slot_id, run_id, revision_id, *, actor, confirmed):
+        ids = (slot_id, revision_id)
+        if confirmed is not True or type(actor) is not str or not 1 <= len(actor) <= 64 or any(type(value) is not str or len(value) != 64 or any(char not in "0123456789abcdef" for char in value) for value in ids):
+            raise Conflict
+        try:
+            async with self.sf.begin() as session:
+                await self._project(session, owner, project_id)
+                scenario_row = (
+                    (
+                        await session.execute(
+                            select(t.performance_scenarios).where(
+                                t.performance_scenarios.c.project_id == project_id,
+                                t.performance_scenarios.c.id == scenario_id,
+                            )
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+                if scenario_row is None:
+                    raise NotFound
+                scenario = PerformanceScenarioRepository._public(dict(scenario_row))
+                definition = scenario["definition"]
+                matrix = definition.get("matrix")
+                if matrix is None:
+                    raise Conflict
+                slot = next((item for item in matrix["slots"] if item["slot_id"] == slot_id), None)
+                if slot is None:
+                    raise Conflict
+
+                run = await self._run(session, owner, project_id, run_id, lock=True)
+                if run["scenario_id"] != scenario_id or run["matrix_slot_id"] != slot_id or run["scenario_hash"] != scenario["definition_hash"]:
+                    raise Conflict
+                if run["status"] not in {"completed", "interrupted", "failed"}:
+                    raise Conflict
+                try:
+                    profile, manifest = _scenario_run_definition(definition, slot_id)
+                except (KeyError, StopIteration, TypeError, ValueError):
+                    raise Conflict from None
+                if run["profile_hash"] != fingerprint(profile.model_dump(mode="json")) or run["manifest_hash"] != fingerprint(manifest) or run["population_count"] != len(manifest):
+                    raise Conflict
+
+                revision_row = (
+                    (
+                        await session.execute(
+                            select(t.performance_metric_revisions).where(
+                                t.performance_metric_revisions.c.project_id == project_id,
+                                t.performance_metric_revisions.c.run_id == run_id,
+                                t.performance_metric_revisions.c.owner_id == owner,
+                                t.performance_metric_revisions.c.id == revision_id,
+                            )
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+                if revision_row is None:
+                    raise NotFound
+                revision = self._metric_revision_document(dict(revision_row))
+                if revision["scenario_hash"] != run["scenario_hash"] or revision["profile_hash"] != run["profile_hash"] or revision["manifest_hash"] != run["manifest_hash"]:
+                    raise Conflict
+
+                existing = (
+                    (
+                        await session.execute(
+                            select(t.performance_matrix_selections).where(
+                                t.performance_matrix_selections.c.project_id == project_id,
+                                t.performance_matrix_selections.c.scenario_id == scenario_id,
+                                t.performance_matrix_selections.c.matrix_slot_id == slot_id,
+                            )
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+                if existing is not None:
+                    if existing["run_id"] != run_id or existing["metrics_revision_id"] != revision_id:
+                        raise Conflict
+                    return dict(existing)
+                row = {
+                    "project_id": project_id,
+                    "scenario_id": scenario_id,
+                    "matrix_slot_id": slot_id,
+                    "run_id": run_id,
+                    "metrics_revision_id": revision_id,
+                    "selected_by": actor,
+                    "selected_at": now(),
+                }
+                await session.execute(insert(t.performance_matrix_selections).values(**row))
+                return row
+        except IntegrityError:
+            async with self.sf() as session:
+                existing = (
+                    (
+                        await session.execute(
+                            select(t.performance_matrix_selections).where(
+                                t.performance_matrix_selections.c.project_id == project_id,
+                                t.performance_matrix_selections.c.scenario_id == scenario_id,
+                                t.performance_matrix_selections.c.matrix_slot_id == slot_id,
+                            )
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+            if existing is not None and existing["run_id"] == run_id and existing["metrics_revision_id"] == revision_id:
+                return dict(existing)
+            raise Conflict from None
+
+    async def get_matrix_projection(self, owner, project_id, scenario_id):
+        async with self.sf() as session:
+            await self._project(session, owner, project_id)
+            scenario_row = (
+                (
+                    await session.execute(
+                        select(t.performance_scenarios).where(
+                            t.performance_scenarios.c.project_id == project_id,
+                            t.performance_scenarios.c.id == scenario_id,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if scenario_row is None:
+                raise NotFound
+            scenario = PerformanceScenarioRepository._public(dict(scenario_row))
+            definition = scenario["definition"]
+            matrix = definition.get("matrix")
+            if matrix is None:
+                raise Conflict
+
+            run_rows = (
+                (
+                    await session.execute(
+                        select(t.performance_runs).where(
+                            t.performance_runs.c.project_id == project_id,
+                            t.performance_runs.c.scenario_id == scenario_id,
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            runs_by_slot = {}
+            valid_slot_ids = {slot["slot_id"] for slot in matrix["slots"]}
+            for row in run_rows:
+                run = dict(row)
+                if run["matrix_slot_id"] is None:
+                    continue
+                slot_id = run["matrix_slot_id"]
+                if slot_id not in valid_slot_ids or slot_id in runs_by_slot or run["owner_id"] != owner or run["scenario_hash"] != scenario["definition_hash"]:
+                    raise Conflict
+                try:
+                    profile, manifest = _scenario_run_definition(definition, slot_id)
+                except (KeyError, StopIteration, TypeError, ValueError):
+                    raise Conflict from None
+                if run["profile_hash"] != fingerprint(profile.model_dump(mode="json")) or run["manifest_hash"] != fingerprint(manifest) or run["population_count"] != len(manifest):
+                    raise Conflict
+                runs_by_slot[slot_id] = run
+
+            selection_columns = [column.label(f"selection_{column.name}") for column in t.performance_matrix_selections.c]
+            revision_columns = [column.label(f"revision_{column.name}") for column in t.performance_metric_revisions.c]
+            joined = (
+                (
+                    await session.execute(
+                        select(*selection_columns, *revision_columns)
+                        .join(
+                            t.performance_metric_revisions,
+                            (t.performance_matrix_selections.c.project_id == t.performance_metric_revisions.c.project_id)
+                            & (t.performance_matrix_selections.c.run_id == t.performance_metric_revisions.c.run_id)
+                            & (t.performance_matrix_selections.c.metrics_revision_id == t.performance_metric_revisions.c.id),
+                        )
+                        .where(
+                            t.performance_matrix_selections.c.project_id == project_id,
+                            t.performance_matrix_selections.c.scenario_id == scenario_id,
+                            t.performance_metric_revisions.c.owner_id == owner,
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            selections = {}
+            for row in joined:
+                selection = {column.name: row[f"selection_{column.name}"] for column in t.performance_matrix_selections.c}
+                revision_values = {column.name: row[f"revision_{column.name}"] for column in t.performance_metric_revisions.c}
+                run = runs_by_slot.get(selection["matrix_slot_id"])
+                if run is None or run["id"] != selection["run_id"]:
+                    raise Conflict
+                revision = self._metric_revision_document(revision_values)
+                if revision["run_id"] != run["id"] or revision["scenario_hash"] != run["scenario_hash"] or revision["profile_hash"] != run["profile_hash"] or revision["manifest_hash"] != run["manifest_hash"]:
+                    raise Conflict
+                selections[selection["matrix_slot_id"]] = (selection, revision)
+
+            slots = []
+            for frozen_slot in matrix["slots"]:
+                slot_id = frozen_slot["slot_id"]
+                run = runs_by_slot.get(slot_id)
+                chosen = selections.get(slot_id)
+                if run is None:
+                    status = "missing_run"
+                elif chosen is None:
+                    status = "revision_not_selected"
+                else:
+                    applicability = chosen[1]["applicability"]
+                    status = "selected_available" if applicability == "available" else f"selected_{applicability}"
+                slots.append(
+                    {
+                        **frozen_slot,
+                        "status": status,
+                        "run": None
+                        if run is None
+                        else {
+                            "id": run["id"],
+                            "status": run["status"],
+                            "profile_hash": run["profile_hash"],
+                            "manifest_hash": run["manifest_hash"],
+                            "population_count": run["population_count"],
+                        },
+                        "selection": None
+                        if chosen is None
+                        else {
+                            "metrics_revision_id": chosen[0]["metrics_revision_id"],
+                            "selected_by": chosen[0]["selected_by"],
+                            "selected_at": chosen[0]["selected_at"],
+                            "applicability": chosen[1]["applicability"],
+                            "status_counts": chosen[1]["status_counts"],
+                            "metrics": chosen[1]["metrics"],
+                            "population_sha256": chosen[1]["population_sha256"],
+                            "snapshot_sha256": chosen[1]["snapshot_sha256"],
+                        },
+                    }
+                )
+            return {
+                "scenario_id": scenario_id,
+                "scenario_hash": scenario["definition_hash"],
+                "matrix_id": matrix["matrix_id"],
+                "matrix_hash": matrix["matrix_hash"],
+                "slot_count": len(slots),
+                "selected_count": len(selections),
+                "slots": slots,
+            }
+
     async def get_run(self, owner, project_id, run_id):
         async with self.sf() as session:
             run = await self._run(session, owner, project_id, run_id)

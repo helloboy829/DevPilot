@@ -1035,6 +1035,7 @@ performance_runs = Table(
     ForeignKeyConstraint(["project_id", "scenario_id"], ["evaluation_performance_scenarios.project_id", "evaluation_performance_scenarios.id"]),
     UniqueConstraint("project_id", "id", name="uq_evaluation_performance_run_project_id"),
     UniqueConstraint("project_id", "scenario_id", "matrix_slot_id", name="uq_evaluation_performance_run_matrix_slot"),
+    UniqueConstraint("project_id", "scenario_id", "matrix_slot_id", "id", name="uq_evaluation_performance_run_exact_slot"),
     CheckConstraint("length(owner_id) BETWEEN 1 AND 64", name="ck_evaluation_performance_run_owner"),
     CheckConstraint("length(scenario_hash) = 64 AND scenario_hash = lower(scenario_hash)", name="ck_evaluation_performance_run_scenario_hash"),
     CheckConstraint("length(profile_hash) = 64 AND profile_hash = lower(profile_hash)", name="ck_evaluation_performance_run_profile_hash"),
@@ -1083,6 +1084,32 @@ performance_metric_revisions = Table(
     CheckConstraint("(applicability = 'available' AND metrics IS NOT NULL) OR (applicability != 'available' AND metrics IS NULL)", name="ck_evaluation_performance_metric_revision_metrics"),
 )
 Index("ix_evaluation_performance_metric_revision_run", performance_metric_revisions.c.project_id, performance_metric_revisions.c.run_id, performance_metric_revisions.c.created_at)
+
+performance_matrix_selections = Table(
+    "evaluation_performance_matrix_selections",
+    metadata,
+    Column("project_id", String(64), primary_key=True),
+    Column("scenario_id", String(64), primary_key=True),
+    Column("matrix_slot_id", String(64), primary_key=True),
+    Column("run_id", String(64), nullable=False),
+    Column("metrics_revision_id", String(64), nullable=False),
+    Column("selected_by", String(64), nullable=False),
+    Column("selected_at", String(40), nullable=False),
+    ForeignKeyConstraint(
+        ["project_id", "scenario_id", "matrix_slot_id", "run_id"],
+        ["evaluation_performance_runs.project_id", "evaluation_performance_runs.scenario_id", "evaluation_performance_runs.matrix_slot_id", "evaluation_performance_runs.id"],
+        name="fk_performance_matrix_selection_exact_slot_run",
+    ),
+    ForeignKeyConstraint(
+        ["project_id", "run_id", "metrics_revision_id"],
+        ["evaluation_performance_metric_revisions.project_id", "evaluation_performance_metric_revisions.run_id", "evaluation_performance_metric_revisions.id"],
+        name="fk_performance_matrix_selection_exact_revision",
+    ),
+    UniqueConstraint("project_id", "run_id", name="uq_performance_matrix_selection_run"),
+    CheckConstraint("length(matrix_slot_id) = 64 AND matrix_slot_id = lower(matrix_slot_id)", name="ck_performance_matrix_selection_slot"),
+    CheckConstraint("length(selected_by) BETWEEN 1 AND 64", name="ck_performance_matrix_selection_actor"),
+)
+Index("ix_performance_matrix_selection_run", performance_matrix_selections.c.project_id, performance_matrix_selections.c.run_id)
 
 performance_dispatches = Table(
     "evaluation_performance_dispatches",
