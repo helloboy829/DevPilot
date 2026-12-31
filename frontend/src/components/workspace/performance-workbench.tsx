@@ -187,6 +187,20 @@ function PerformanceWorkbenchContent() {
         100_000 &&
       matrixSteps.length * matrixRepeats * profile.max_total_bytes <=
         1_000_000_000);
+  const budgetSlotCount = matrixRequested
+    ? (matrixSteps?.length ?? 0) *
+      (Number.isInteger(matrixRepeats) ? matrixRepeats : 0)
+    : 1;
+  const plannedRequestCount =
+    (profile.measured_request_count + profile.warmup_request_count) *
+    budgetSlotCount;
+  const maximumByteBudget = profile.max_total_bytes * budgetSlotCount;
+  const peakConcurrency =
+    matrixRequested && matrixSteps?.length
+      ? matrixSteps[matrixSteps.length - 1]!
+      : profile.concurrency;
+  const formatCount = (value: number) =>
+    new Intl.NumberFormat(locale).format(value);
 
   useEffect(() => {
     alive.current = true;
@@ -1015,6 +1029,66 @@ function PerformanceWorkbenchContent() {
                     "配置超出边界或不一致。请检查并发、截止时间和字节预算。",
                   )}
                 </p>
+              )}
+              {validProfile && validMatrix && (
+                <section
+                  aria-label={t("Configured budget summary", "配置预算摘要")}
+                  className="space-y-3 border-t pt-4"
+                >
+                  <h3 className="font-medium">
+                    {t("Configured budget summary", "配置预算摘要")}
+                  </h3>
+                  <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                    <div>
+                      <dt className="text-muted-foreground">
+                        {t("Total planned requests", "计划请求总数")}
+                      </dt>
+                      <dd>{formatCount(plannedRequestCount)}</dd>
+                    </div>
+                    {matrixRequested && (
+                      <div>
+                        <dt className="text-muted-foreground">
+                          {t("Matrix slots", "矩阵槽位")}
+                        </dt>
+                        <dd>{formatCount(budgetSlotCount)}</dd>
+                      </div>
+                    )}
+                    <div>
+                      <dt className="text-muted-foreground">
+                        {t("Maximum byte budget", "最大字节预算")}
+                      </dt>
+                      <dd>{formatCount(maximumByteBudget)} bytes</dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-foreground">
+                        {t("Peak concurrency", "最高并发")}
+                      </dt>
+                      <dd>{formatCount(peakConcurrency)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-foreground">
+                        {t("Hard wall-time limit", "硬性墙钟上限")}
+                      </dt>
+                      <dd>
+                        {formatCount(profile.wall_time_limit_seconds)} seconds
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-foreground">
+                        {t("Drain limit", "排空上限")}
+                      </dt>
+                      <dd>
+                        {formatCount(profile.drain_limit_seconds)} seconds
+                      </dd>
+                    </div>
+                  </dl>
+                  <p className="text-muted-foreground text-sm">
+                    {t(
+                      "Local draft only; this is not server preflight, destination authorization, a model-cost estimate, or target contact.",
+                      "仅为本地配置预览；不代表服务端预检、目标授权、模型费用估算或目标请求。",
+                    )}
+                  </p>
+                </section>
               )}
               <label className="flex items-start gap-2 text-sm">
                 <input

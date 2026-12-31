@@ -604,3 +604,45 @@ it("keeps an uncertain slot write fenced when exact-ID reconciliation returns an
   expect(mocks.getRun).toHaveBeenCalledTimes(2);
   expect(mocks.createRun).toHaveBeenCalledTimes(1);
 });
+
+it("shows a local bounded budget summary without requesting preflight", async () => {
+  render(<PerformanceWorkbench />);
+  await loadPlan();
+  fireEvent.change(
+    screen.getByRole("combobox", { name: "Frozen performance plan" }),
+    { target: { value: "plan-1" } },
+  );
+
+  const summary = screen.getByRole("region", {
+    name: "Configured budget summary",
+  });
+  expect(summary.textContent).toContain("Total planned requests12");
+  expect(summary.textContent).toContain("Maximum byte budget2,097,152 bytes");
+
+  const apiCalls = mocks.api.mock.calls.length;
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Max in flight" }), {
+    target: { value: "4" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Concurrency steps" }), {
+    target: { value: "2, 4" },
+  });
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Matrix repeats" }), {
+    target: { value: "2" },
+  });
+
+  const matrixSummary = screen.getByRole("region", {
+    name: "Configured budget summary",
+  });
+  expect(matrixSummary.textContent).toContain("Matrix slots4");
+  expect(matrixSummary.textContent).toContain("Total planned requests48");
+  expect(matrixSummary.textContent).toContain(
+    "Maximum byte budget8,388,608 bytes",
+  );
+  expect(matrixSummary.textContent).toContain("Peak concurrency4");
+  expect(matrixSummary.textContent?.toLowerCase()).toContain(
+    "local draft only",
+  );
+  expect(mocks.api).toHaveBeenCalledTimes(apiCalls);
+  expect(mocks.createScenario).not.toHaveBeenCalled();
+  expect(mocks.createRun).not.toHaveBeenCalled();
+});

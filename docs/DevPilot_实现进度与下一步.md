@@ -12,6 +12,8 @@
 
 # DevPilot 实现进度与下一步
 
+> **PERF-03 next slice candidate (2026-12-31):** The profile/matrix editor now shows a local bounded budget summary only for valid configuration, with no preflight request or added execution authority. Focused workbench DOM is **10/10** and the full frontend suite is **1,542/1,542**; check and format pass. Exact-SHA Actions are pending. The next slice should define and implement server-side preflight over frozen scenario inputs without loading protected request/reference bodies into the UI or crossing admission/dispatch fences.
+
 > **当前接续（2026-12-30）：** PERF-03 `eval_0038` 已随 PR #16 合并到 `main`，merge SHA `32ab4da53e239c71134dbebfe8d471ba1317ddda`；source SHA `6e81991cd4e35ad5e774eb2e0e9ced98466e8ace` 的 16 项 Actions checks 全部通过。当前切片在性能结果页增加显式 matrix projection/revision selection：完整 frozen-slot 分母与缺失槽位可见，未自动挑选 revision，写入结果不确定时仅允许手动 projection 对账。该切片通过后，下一步补齐 matrix scenario/slot 创建和 slot-bound run ledger 控件；完整本机后端套件未通过、PostgreSQL 实连、部署及真实用户验收仍未完成，详见[交付状态](DevPilot_Delivery_Status.md)。
 
 > **Historical baseline (2026-11-26; superseded by the current sync above):** `main`/`origin/main` is `7ac007e080827cba592fd160b297ee03d621abfd`, including PERF-07 bounded synthetic concurrency, metrics API v1, the read-only results browser, and the ledger-only workbench. PERF-08 candidate `feature/perf-08-workload-preparation` is at `ed0af1a42f143ef271f314431149b557b5369e36`, not merged; frozen dataset-backed requests are sent only to the synthetic adapter.
