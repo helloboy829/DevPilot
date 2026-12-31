@@ -10,6 +10,8 @@ import {
 
 const mocks = rs.hoisted(() => ({
   projects: rs.fn(),
+  components: rs.fn(),
+  scenarios: rs.fn(),
   runs: rs.fn(),
   run: rs.fn(),
   metrics: rs.fn(),
@@ -42,6 +44,9 @@ rs.mock("@/components/ui/sidebar", () => ({ SidebarTrigger: () => null }));
 rs.mock("@/core/evaluation/results-api", () => ({
   listResultProjects: mocks.projects,
 }));
+rs.mock("@/core/evaluation/api", () => ({
+  evaluationApi: mocks.components,
+}));
 rs.mock("@/core/evaluation/performance-results-api", () => ({
   listPerformanceRuns: mocks.runs,
   getPerformanceRun: mocks.run,
@@ -49,6 +54,7 @@ rs.mock("@/core/evaluation/performance-results-api", () => ({
   listPerformanceMetricsRevisions: mocks.metricSnapshots,
   getPerformanceMatrixProjection: mocks.matrixProjection,
   selectPerformanceMatrixRevision: mocks.selectMatrixRevision,
+  listPerformanceScenarios: mocks.scenarios,
   createPerformanceMetricsRevision: mocks.saveMetricSnapshot,
   admitPerformanceRun: mocks.admit,
   requestPerformanceRunCancel: mocks.cancel,
@@ -137,6 +143,16 @@ const dispatch = {
 beforeEach(() => {
   mocks.projects.mockResolvedValue({
     projects: [{ id: "project-1", name: "Project One" }],
+  });
+  mocks.components.mockResolvedValue({ components: [{ id: "component-1" }] });
+  mocks.scenarios.mockResolvedValue({
+    scenarios: [
+      {
+        id: "scenario-1",
+        component_id: "component-1",
+        definition: { matrix: {} },
+      },
+    ],
   });
   mocks.runs.mockResolvedValue({
     items: [performanceRun],
@@ -709,6 +725,10 @@ it("keeps every frozen matrix slot and selects only an explicitly confirmed revi
   await screen.findByRole("button", { name: /run-1/ });
   expect(mocks.matrixProjection).not.toHaveBeenCalled();
 
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load matrix scenarios" }),
+  );
+  await screen.findByRole("option", { name: /scenario-1/ });
   fireEvent.change(screen.getByRole("combobox", { name: "Matrix scenario" }), {
     target: { value: "scenario-1" },
   });
@@ -747,6 +767,90 @@ it("keeps every frozen matrix slot and selects only an explicitly confirmed revi
     },
   );
   expect(mocks.matrixProjection).toHaveBeenCalledTimes(2);
+});
+
+it("shows the full missing-slot projection when a frozen matrix has no runs", async () => {
+  mocks.runs.mockResolvedValue({ items: [], total: 0, next_cursor: null });
+  mocks.scenarios.mockResolvedValue({
+    scenarios: [
+      {
+        id: "empty-scenario",
+        component_id: "component-1",
+        definition: { matrix: {} },
+      },
+    ],
+  });
+  mocks.matrixProjection.mockResolvedValue({
+    scenario_id: "empty-scenario",
+    scenario_hash: "a".repeat(64),
+    matrix_id: "b".repeat(64),
+    matrix_hash: "c".repeat(64),
+    slot_count: 2,
+    selected_count: 0,
+    slots: [
+      {
+        slot_id: "1".repeat(64),
+        step: 0,
+        concurrency: 1,
+        repeat: 0,
+        status: "missing_run",
+        run: null,
+        selection: null,
+      },
+      {
+        slot_id: "2".repeat(64),
+        step: 1,
+        concurrency: 2,
+        repeat: 0,
+        status: "missing_run",
+        run: null,
+        selection: null,
+      },
+    ],
+  });
+
+  render(<PerformanceResultsWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "Load projects" }));
+  await screen.findByRole("option", { name: "Project One" });
+  fireEvent.change(screen.getByRole("combobox", { name: "Project" }), {
+    target: { value: "project-1" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load performance runs" }),
+  );
+  await waitFor(() => expect(mocks.runs).toHaveBeenCalledTimes(1));
+  expect(mocks.matrixProjection).not.toHaveBeenCalled();
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load matrix scenarios" }),
+  );
+  await screen.findByRole("option", { name: /empty-scenario/ });
+  expect(mocks.components).toHaveBeenCalledWith(
+    "evaluation/projects/project-1/components",
+  );
+  expect(mocks.scenarios).toHaveBeenCalledWith("project-1", "component-1");
+  fireEvent.change(screen.getByRole("combobox", { name: "Matrix scenario" }), {
+    target: { value: "empty-scenario" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load matrix projection" }),
+  );
+
+  expect(await screen.findAllByText("missing_run")).toHaveLength(2);
+  expect(screen.getByText(/Frozen slots/).textContent).toContain("2");
+  expect(mocks.matrixProjection).toHaveBeenCalledWith(
+    "project-1",
+    "empty-scenario",
+  );
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Project" }), {
+    target: { value: "" },
+  });
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("combobox", { name: "Matrix scenario" }),
+    ).toBeNull(),
+  );
 });
 
 it("blocks a second selection POST until the user explicitly reconciles an uncertain write", async () => {
@@ -794,6 +898,10 @@ it("blocks a second selection POST until the user explicitly reconciles an uncer
     screen.getByRole("button", { name: "Load performance runs" }),
   );
   await screen.findByRole("button", { name: /run-1/ });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Load matrix scenarios" }),
+  );
+  await screen.findByRole("option", { name: /scenario-1/ });
   fireEvent.change(screen.getByRole("combobox", { name: "Matrix scenario" }), {
     target: { value: "scenario-1" },
   });
