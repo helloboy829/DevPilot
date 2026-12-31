@@ -198,6 +198,17 @@ class PerformanceRunAdmission(StrictDTO):
         return value
 
 
+class PerformanceWorkloadPreflight(StrictDTO):
+    confirmed: Literal[True]
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def require_confirmation(cls, value):
+        if value is not True:
+            raise ValueError("Explicit sensitive-open confirmation required")
+        return value
+
+
 class PerformanceMetricsRevisionCreate(StrictDTO):
     confirmed: Literal[True]
 

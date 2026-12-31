@@ -7,7 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.evaluation.performance_metrics import build_metrics_envelope
 from app.evaluation.performance_run_repository import PerformanceRunRepository
 from app.evaluation.performance_scenario_repository import PerformanceScenarioRepository
-from app.evaluation.performance_scenarios import PerformanceMatrixSelectionCreate, PerformanceMetricsRevisionCreate, PerformanceRunAdmission, PerformanceRunCreate, PerformanceScenarioCreate
+from app.evaluation.performance_scenarios import PerformanceMatrixSelectionCreate, PerformanceMetricsRevisionCreate, PerformanceRunAdmission, PerformanceRunCreate, PerformanceScenarioCreate, PerformanceWorkloadPreflight
 from app.evaluation.qa_evidence import EvidenceAccessCreate
 from app.evaluation.repository import Conflict, NotFound
 from app.evaluation.request_protection import RequestProtectionError
@@ -184,6 +184,16 @@ async def get_performance_run(project_id: str, run_id: str, request: Request):
         raise HTTPException(409, "Performance run ledger failed integrity validation") from None
     except SQLAlchemyError:
         raise HTTPException(503, "Evaluation persistence failed; reload and inspect current state") from None
+
+
+@router.post("/{project_id}/performance-runs/{run_id}/workload-preflight")
+@require_permission("evaluation_projects", "write")
+@require_permission("evaluation_projects", "review")
+async def create_performance_workload_preflight(project_id: str, run_id: str, payload: PerformanceWorkloadPreflight, request: Request):
+    owner, repository = await _context(request)
+    _require_human(request)
+    result = await _result(_run_repo(repository).get_workload_preflight(owner, project_id, run_id, confirmed=payload.confirmed))
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/{project_id}/performance-runs/{run_id}/metrics")

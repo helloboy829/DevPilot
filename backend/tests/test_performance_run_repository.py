@@ -140,6 +140,83 @@ async def test_matrix_run_freezes_exact_slot_profile_and_rejects_duplicate_slot(
 
 
 @pytest.mark.asyncio
+async def test_workload_preflight_verifies_created_run_without_admission_or_dispatch(prepared):
+    repo, project_id, scenario = await make_scenario(prepared, concurrency_steps=[1, 2], repeats=1)
+    runs = PerformanceRunRepository(repo.sf, request_protection=repo.protection)
+    slot_id = scenario["definition"]["matrix"]["slots"][1]["slot_id"]
+    run = await runs.create_run("owner", project_id, scenario["id"], scenario["definition_hash"], confirmed=True, matrix_slot_id=slot_id)
+    async with repo.sf() as session:
+        version_id = (await session.execute(select(t.plans.c.request_version_id).where(t.plans.c.id == scenario["definition"]["plan_id"]))).scalar_one()
+        opened_before = (
+            (
+                await session.execute(
+                    select(t.request_version_audit.c.id).where(
+                        t.request_version_audit.c.request_version_id == version_id,
+                        t.request_version_audit.c.action == "request_version_opened",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    run_locks = []
+    get_run = runs._run
+
+    async def record_lock(session, owner, bound_project_id, bound_run_id, *, lock=False):
+        run_locks.append(lock)
+        return await get_run(session, owner, bound_project_id, bound_run_id, lock=lock)
+
+    runs._run = record_lock
+    result = await runs.get_workload_preflight("owner", project_id, run["id"], confirmed=True)
+
+    assert result["run_id"] == run["id"]
+    assert result["matrix_slot_id"] == slot_id
+    assert result["scenario_hash"] == run["scenario_hash"]
+    assert result["profile_hash"] == run["profile_hash"]
+    assert result["manifest_hash"] == run["manifest_hash"]
+    assert result["unique_rendered_request_count"] == len(scenario["definition"]["case_order"])
+    assert result["expanded_request_count"] == run["population_count"]
+    assert result["rendered_request_bytes"] > 0
+    assert result["scope"] == "local_render_only"
+    assert result["target_contacted"] is False
+    assert result["execution_authorized"] is False
+    assert result["admission_changed"] is False
+    assert result["dispatches_written"] is False
+    assert run_locks == [True]
+    assert "requests" not in result and "SYNTHETIC_TOKEN" not in str(result)
+    assert (await runs.get_run("owner", project_id, run["id"]))["status"] == "created"
+    assert all(dispatch["state"] == "pending" for dispatch in await runs.list_dispatches("owner", project_id, run["id"]))
+    async with repo.sf() as session:
+        actions = (await session.execute(select(t.performance_run_audit.c.action).where(t.performance_run_audit.c.run_id == run["id"]))).scalars().all()
+        request_open_events = (
+            (
+                await session.execute(
+                    select(t.request_version_audit.c.id).where(
+                        t.request_version_audit.c.request_version_id == version_id,
+                        t.request_version_audit.c.action == "request_version_opened",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert actions == ["run_created"]
+    assert len(request_open_events) == len(opened_before) + 1
+
+
+@pytest.mark.asyncio
+async def test_workload_preflight_rejects_admitted_run(prepared):
+    repo, project_id, scenario = await make_scenario(prepared)
+    runs = PerformanceRunRepository(repo.sf, request_protection=repo.protection)
+    run = await runs.create_run("owner", project_id, scenario["id"], scenario["definition_hash"], confirmed=True)
+    await runs.admit_run("owner", project_id, run["id"], confirmed=True)
+
+    with pytest.raises(Conflict):
+        await runs.get_workload_preflight("owner", project_id, run["id"], confirmed=True)
+
+
+@pytest.mark.asyncio
 async def test_concurrent_matrix_slot_binding_has_one_atomic_winner(prepared):
     repo, project_id, scenario = await make_scenario(
         prepared,
