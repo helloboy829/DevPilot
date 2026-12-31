@@ -17,6 +17,8 @@ import {
   WorkspaceHeader,
 } from "@/components/workspace/workspace-container";
 import { useAuth } from "@/core/auth/AuthProvider";
+import type { ProjectComponent } from "@/core/datasets/registry-types";
+import { evaluationApi } from "@/core/evaluation/api";
 import {
   createPerformanceEvidenceAccess,
   admitPerformanceRun,
@@ -25,7 +27,9 @@ import {
   getPerformanceMetrics,
   listPerformanceMetricsRevisions,
   listPerformanceDispatches,
+  listPerformanceScenarios,
   listPerformanceRuns,
+  type PerformanceScenario,
   readPerformanceEvidence,
   requestPerformanceRunCancel,
   type PerformanceDispatch,
@@ -54,6 +58,10 @@ function PerformanceResultsContent() {
   const [projects, setProjects] = useState<ProjectList["projects"]>([]);
   const [projectId, setProjectId] = useState("");
   const [runs, setRuns] = useState<PerformanceRun[]>([]);
+  const [matrixScenarios, setMatrixScenarios] = useState<PerformanceScenario[]>(
+    [],
+  );
+  const [matrixScenariosLoaded, setMatrixScenariosLoaded] = useState(false);
   const [runCursor, setRunCursor] = useState<string | null>(null);
   const [run, setRun] = useState<PerformanceRun | null>(null);
   const [metricsResult, setMetricsResult] =
@@ -136,6 +144,8 @@ function PerformanceResultsContent() {
       setProjects(result.projects);
       setProjectId("");
       setRuns([]);
+      setMatrixScenarios([]);
+      setMatrixScenariosLoaded(false);
       setRun(null);
       setMetricsResult(null);
       setMetricSnapshots([]);
@@ -151,6 +161,8 @@ function PerformanceResultsContent() {
     setBusy("");
     setProjectId(value);
     setRuns([]);
+    setMatrixScenarios([]);
+    setMatrixScenariosLoaded(false);
     setRunCursor(null);
     setRun(null);
     setMetricSnapshots([]);
@@ -177,6 +189,38 @@ function PerformanceResultsContent() {
         setMetricSnapshots([]);
         setMetricSnapshotsLoaded(false);
         setDispatches([]);
+      },
+    );
+  };
+
+  const loadMatrixScenarios = () => {
+    if (!projectId) return;
+    const selectedProjectId = projectId;
+    void action(
+      "matrix-scenarios",
+      async () => {
+        const { components } = await evaluationApi<{
+          components: ProjectComponent[];
+        }>(
+          `evaluation/projects/${encodeURIComponent(selectedProjectId)}/components`,
+        );
+        const scenarios: PerformanceScenario[] = [];
+        for (const component of components) {
+          const result = await listPerformanceScenarios(
+            selectedProjectId,
+            component.id,
+          );
+          scenarios.push(
+            ...result.scenarios.filter(
+              (scenario) => scenario.definition.matrix,
+            ),
+          );
+        }
+        return scenarios;
+      },
+      (scenarios) => {
+        setMatrixScenarios(scenarios);
+        setMatrixScenariosLoaded(true);
       },
     );
   };
@@ -414,6 +458,13 @@ function PerformanceResultsContent() {
               >
                 {t("Load performance runs", "加载性能运行")}
               </Button>
+              <Button
+                variant="outline"
+                onClick={loadMatrixScenarios}
+                disabled={!projectId || !!busy || runControlNeedsReconcile}
+              >
+                {t("Load matrix scenarios", "加载矩阵场景")}
+              </Button>
             </div>
             {error && (
               <p role="alert" className="text-destructive text-sm">
@@ -470,11 +521,11 @@ function PerformanceResultsContent() {
             </section>
           )}
 
-          {runs.length > 0 && (
+          {matrixScenariosLoaded && (
             <PerformanceMatrixProjection
               key={projectId}
               projectId={projectId}
-              runs={runs}
+              scenarios={matrixScenarios}
             />
           )}
 

@@ -12,7 +12,7 @@
 
 # DevPilot 实现进度与下一步
 
-> **PERF-03 next slice candidate (2026-12-31):** The profile/matrix editor now shows a local bounded budget summary only for valid configuration, with no preflight request or added execution authority. Focused workbench DOM is **10/10** and the full frontend suite is **1,542/1,542**; check and format pass. Exact-SHA Actions are pending. The next slice should define and implement server-side preflight over frozen scenario inputs without loading protected request/reference bodies into the UI or crossing admission/dispatch fences.
+> **PERF-03 current candidate (2026-12-31; based on merged PR #21 SHA `aaa7043ace3fde5443b6d242e8a68ec2889afe50`):** The results page can explicitly load frozen matrix scenarios independently of run history and show the full read-only `missing_run` denominator. Focused DOM tests are **11/11**; full frontend Rstest is **1,543/1,543**; frontend `check`, touched-file Prettier and `git diff --check` pass. Exact-SHA Actions are pending. Next, define a read-only exact-slot server workload preflight over frozen inputs without returning protected request/reference bodies or crossing admission/dispatch fences.
 
 > **当前接续（2026-12-30）：** PERF-03 `eval_0038` 已随 PR #16 合并到 `main`，merge SHA `32ab4da53e239c71134dbebfe8d471ba1317ddda`；source SHA `6e81991cd4e35ad5e774eb2e0e9ced98466e8ace` 的 16 项 Actions checks 全部通过。当前切片在性能结果页增加显式 matrix projection/revision selection：完整 frozen-slot 分母与缺失槽位可见，未自动挑选 revision，写入结果不确定时仅允许手动 projection 对账。该切片通过后，下一步补齐 matrix scenario/slot 创建和 slot-bound run ledger 控件；完整本机后端套件未通过、PostgreSQL 实连、部署及真实用户验收仍未完成，详见[交付状态](DevPilot_Delivery_Status.md)。
 

@@ -8,21 +8,20 @@ import {
   listPerformanceMetricsRevisions,
   selectPerformanceMatrixRevision,
   type PerformanceMatrixProjection,
-  type PerformanceRun,
+  type PerformanceScenario,
   type PerformanceMetricsRevision,
 } from "@/core/evaluation/performance-results-api";
 import { useI18n } from "@/core/i18n/hooks";
 
 type Props = {
   projectId: string;
-  runs: PerformanceRun[];
+  scenarios: PerformanceScenario[];
 };
 
-export function PerformanceMatrixProjection({ projectId, runs }: Props) {
+export function PerformanceMatrixProjection({ projectId, scenarios }: Props) {
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
   const t = (en: string, zhText: string) => (zh ? zhText : en);
-  const scenarios = Array.from(new Set(runs.map((run) => run.scenario_id)));
   const [scenarioId, setScenarioId] = useState("");
   const [projection, setProjection] =
     useState<PerformanceMatrixProjection | null>(null);
@@ -163,9 +162,9 @@ export function PerformanceMatrixProjection({ projectId, runs }: Props) {
             <option value="">
               {t("Select a loaded scenario", "选择已加载的场景")}
             </option>
-            {scenarios.map((id) => (
-              <option key={id} value={id}>
-                {id}
+            {scenarios.map((scenario) => (
+              <option key={scenario.id} value={scenario.id}>
+                {scenario.id} · {scenario.component_id}
               </option>
             ))}
           </select>
@@ -180,6 +179,14 @@ export function PerformanceMatrixProjection({ projectId, runs }: Props) {
             : t("Load matrix projection", "加载矩阵投影")}
         </Button>
       </div>
+      {scenarios.length === 0 && (
+        <p className="text-muted-foreground text-sm">
+          {t(
+            "No frozen matrix scenarios are available for this project.",
+            "此项目没有可用的冻结矩阵场景。",
+          )}
+        </p>
+      )}
       {error && (
         <p role="alert" className="text-destructive text-sm">
           {error}
