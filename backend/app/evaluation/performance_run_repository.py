@@ -386,9 +386,35 @@ class PerformanceRunRepository(EvaluationRepository):
 
     async def get_execution_snapshot(self, owner, project_id, run_id):
         """Return verified frozen inputs and private rendered bodies for synthetic dispatch."""
+        return await self._get_execution_snapshot(owner, project_id, run_id, required_status="running")
+
+    async def get_workload_preflight(self, owner, project_id, run_id, *, confirmed):
+        """Explicitly authorize sensitive opening, then verify a created workload without dispatching it."""
+        if confirmed is not True:
+            raise Conflict
+        snapshot = await self._get_execution_snapshot(owner, project_id, run_id, required_status="created", lock_run=True)
+        requests = snapshot["requests"]
+        rendered_request_bytes = sum(len(requests[entry["case_id"]].body.encode("utf-8")) for entry in snapshot["manifest"])
+        return {
+            "run_id": snapshot["run_id"],
+            "matrix_slot_id": snapshot["matrix_slot_id"],
+            "scenario_hash": snapshot["scenario_hash"],
+            "profile_hash": snapshot["profile_hash"],
+            "manifest_hash": snapshot["manifest_hash"],
+            "unique_rendered_request_count": len(requests),
+            "expanded_request_count": len(snapshot["manifest"]),
+            "rendered_request_bytes": rendered_request_bytes,
+            "scope": "local_render_only",
+            "target_contacted": False,
+            "execution_authorized": False,
+            "admission_changed": False,
+            "dispatches_written": False,
+        }
+
+    async def _get_execution_snapshot(self, owner, project_id, run_id, *, required_status, lock_run=False):
         async with self.sf.begin() as session:
-            run = await self._run(session, owner, project_id, run_id)
-            if run["status"] != "running":
+            run = await self._run(session, owner, project_id, run_id, lock=lock_run)
+            if run["status"] != required_status:
                 raise Conflict
             scenario_row = (
                 (
@@ -538,6 +564,7 @@ class PerformanceRunRepository(EvaluationRepository):
                 raise ExecutionSnapshotInvalid from None
             return {
                 "run_id": run_id,
+                "matrix_slot_id": run["matrix_slot_id"],
                 "scenario_hash": run["scenario_hash"],
                 "profile_hash": run["profile_hash"],
                 "manifest_hash": run["manifest_hash"],

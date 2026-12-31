@@ -136,6 +136,16 @@ async def test_run_api_creates_ledger_only_and_exposes_bounded_dispatch_reads(ap
     assert run["status"] == "created"
     assert run["state_counts"]["pending"] == run["population_count"] == 3
     assert run["metrics"] is None
+    preflight_path = runs_path + "/" + run["id"] + "/workload-preflight"
+    assert (await client.post(preflight_path)).status_code == 422
+    assert (await client.post(preflight_path, json={"confirmed": False})).status_code == 422
+    preflight = await client.post(preflight_path, json={"confirmed": True})
+    assert preflight.status_code == 200, preflight.text
+    assert "no-store" in preflight.headers["cache-control"]
+    assert preflight.json()["run_id"] == run["id"]
+    assert preflight.json()["scope"] == "local_render_only"
+    assert "SYNTHETIC_TOKEN" not in preflight.text and "SYNTHETIC_GOLD" not in preflight.text
+    assert (await client.get(runs_path + "/" + run["id"])).json()["status"] == "created"
     assert "SYNTHETIC_GOLD" not in created.text and "SYNTHETIC_TOKEN" not in created.text
 
     run_path = runs_path + "/" + run["id"]
